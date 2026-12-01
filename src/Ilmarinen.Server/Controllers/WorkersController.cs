@@ -1,4 +1,5 @@
 using Ilmarinen.Protocol.Requests;
+using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
 using Ilmarinen.Server.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -38,6 +39,17 @@ public class WorkersController : ControllerBase
     {
         var priorityId = priority != null ? (await _priorities.ResolveAsync(PriorityKind.Worker, priority)).Id : (Guid?)null;
         return Ok(await _scheduler.WithNoRoomAsync(await _workers.GetAllAsync(priorityId)));
+    }
+
+    /// <summary>What the worker of this name is doing, cheap enough to poll; GET /api/workers is the full view of every worker, and costs a dispatch evaluation.</summary>
+    [HttpGet("status")]
+    public async Task<ActionResult<WorkerStatusInfo>> GetWorkerStatus([FromQuery] string name)
+    {
+        if (await _workers.GetStatusByNameAsync(name) is not { } status)
+        {
+            return NotFound(new { error = $"No worker is named '{name}'." });
+        }
+        return Ok(status);
     }
 
     [HttpPost]

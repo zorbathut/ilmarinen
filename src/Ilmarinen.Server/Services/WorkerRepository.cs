@@ -486,6 +486,37 @@ public class WorkerRepository
         };
     }
 
+    /// <summary>What the worker of this name is doing, or null if no worker has it.</summary>
+    public async Task<WorkerStatusInfo?> GetStatusByNameAsync(string name)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+
+        var w = await db.Workers.Where(x => x.Name == name).OrderBy(x => x.Id).FirstOrDefaultAsync();
+        if (w == null)
+        {
+            return null;
+        }
+
+        var session = _sessions.ByWorker(w.Id);
+        var running = await db.Jobs
+            .Where(j => j.WorkerId == w.Id && j.Status == JobStatus.Running)
+            .OrderBy(j => j.StartedAt)
+            .ThenBy(j => j.Id)
+            .Select(j => j.Id)
+            .ToListAsync();
+
+        return new WorkerStatusInfo
+        {
+            Id = w.Id,
+            Name = w.Name,
+            IsConnected = session != null,
+            Mode = w.Mode,
+            EffectiveHold = session != null ? EffectiveHold(session, w.Mode) : null,
+            RunningJobIds = running
+        };
+    }
+
     /// <summary>Every worker, or only those of one priority.</summary>
     public async Task<IReadOnlyList<WorkerView>> GetAllAsync(Guid? priorityId = null)
     {
