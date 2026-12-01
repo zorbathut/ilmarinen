@@ -39,6 +39,7 @@
     <ProjectReference Include="..\..\src\Ilmarinen.DiscordBot\Ilmarinen.DiscordBot.csproj" />
     <ProjectReference Include="..\..\src\Ilmarinen.NotificationClient\Ilmarinen.NotificationClient.csproj" />
     <ProjectReference Include="..\..\src\Ilmarinen.Protocol\Ilmarinen.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\Ilmarinen.TrayClient\Ilmarinen.TrayClient.csproj" />
   </ItemGroup>
 
 </Project>
