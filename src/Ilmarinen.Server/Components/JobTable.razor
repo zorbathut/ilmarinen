@@ -24,7 +24,7 @@
     [Parameter, EditorRequired]
     public IReadOnlyList<string> Defaults { get; set; } = [];
 
-    /// <summary>Whether the viewer can sort by a column: not where the viewer pages through the list, since sorting one page would pass for sorting the list.</summary>
+    /// <summary>Whether the viewer can sort by a column: only where the table holds the whole list, since sorting part of one would pass for sorting all of it.</summary>
     [Parameter, EditorRequired]
     public bool Sortable { get; set; }
 
