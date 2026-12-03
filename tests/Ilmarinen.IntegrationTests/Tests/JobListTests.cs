@@ -158,6 +158,7 @@ public class JobListTests
                 ("worker", new JobListFilter { WorkerId = worker }, j => j.WorkerId == worker),
                 ("priority", new JobListFilter { PipelineId = _pipelineId, PriorityId = high }, j => j.PriorityId == high),
                 ("min worker priority", new JobListFilter { PipelineId = _pipelineId, MinWorkerPriorityId = needing }, j => j.MinWorkerPriorityId == needing),
+                ("finished", new JobListFilter { PipelineId = _pipelineId, FinishedOnly = true }, j => j.Status == JobStatus.Success),
             };
             foreach (var (name, filter, holds) in filters)
             {
@@ -235,6 +236,58 @@ public class JobListTests
             var window = await WindowAsync(new JobListFilter { PipelineId = _pipelineId }, new JobCursor(JobCursorDirection.Before, Guid.NewGuid()), 10);
 
             Assert.That(window, Is.Null);
+        }
+
+        [Test]
+        public async Task Queue_RunningNewestFirst_ThenWaitingInDispatchOrder()
+        {
+            Guid normal, high;
+            List<Job> jobs;
+            using (var scope = _fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+                normal = await StandardPriority.DefaultJobPriorityIdAsync(db);
+                high = await _fixture.PriorityIdAsync(PriorityKind.Job, StandardPriority.High);
+                jobs =
+                [
+                    NewJob(JobStatus.Queued, Seconds(0), normal, _pipelineId),
+                    NewJob(JobStatus.Running, Seconds(1), normal, _pipelineId),
+                    NewJob(JobStatus.Queued, Seconds(2), high, _pipelineId),
+                    NewJob(JobStatus.Success, Seconds(3), normal, _pipelineId),
+                    NewJob(JobStatus.Running, Seconds(4), normal, _pipelineId),
+                    NewJob(JobStatus.Queued, Seconds(5), normal, _pipelineId),
+                    NewJob(JobStatus.Pending, Seconds(6), normal, _pipelineId),
+                    NewJob(JobStatus.Queued, Seconds(7), normal, Guid.NewGuid()),
+                ];
+                db.Jobs.AddRange(jobs);
+                await db.SaveChangesAsync();
+            }
+
+            using var listScope = _fixture.Services.CreateScope();
+            var queue = await listScope.ServiceProvider.GetRequiredService<JobRepository>().GetQueueAsync(new JobListFilter { PipelineId = _pipelineId });
+
+            Assert.That(queue.Select(j => j.Id), Is.EqualTo(new[] { jobs[4].Id, jobs[1].Id, jobs[2].Id, jobs[0].Id, jobs[5].Id, jobs[6].Id }));
+        }
+
+        [Test]
+        public async Task Queue_Unfiltered_HoldsRunningAndWaitingJobs()
+        {
+            // Other tests' jobs share this server, so only these are looked for
+            Job running, queued;
+            using (var scope = _fixture.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+                var priorityId = await StandardPriority.DefaultJobPriorityIdAsync(db);
+                running = NewJob(JobStatus.Running, Seconds(0), priorityId, _pipelineId);
+                queued = NewJob(JobStatus.Queued, Seconds(1), priorityId, _pipelineId);
+                db.Jobs.AddRange(running, queued);
+                await db.SaveChangesAsync();
+            }
+
+            using var listScope = _fixture.Services.CreateScope();
+            var queue = await listScope.ServiceProvider.GetRequiredService<JobRepository>().GetQueueAsync(new JobListFilter());
+
+            Assert.That(queue.Select(j => j.Id), Does.Contain(running.Id).And.Contain(queued.Id));
         }
 
         private DateTime Seconds(int seconds)

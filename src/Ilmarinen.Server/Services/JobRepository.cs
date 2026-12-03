@@ -614,6 +614,20 @@ public class JobRepository
         return new JobWindow(await ToInfosAsync(window), HasOlder: hasOlder, HasNewer: newer.Count > size);
     }
 
+    /// <summary>The jobs of the list not yet finished, each of them: the running ones newest first, then the rest in dispatch order (<see cref="InDispatchOrder"/>). Unbounded, as dispatch itself reads the whole queue.</summary>
+    public async Task<IReadOnlyList<JobInfo>> GetQueueAsync(JobListFilter filter)
+    {
+        // Each from the list itself: EF folds an unfinished-statuses test followed by Status == Running into a constant false.
+        var running = await NewestFirst(Listed(filter).Where(j => j.Status == JobStatus.Running)).ToListAsync();
+        var waiting = await InDispatchOrder(Listed(filter).Where(j => WaitingStatuses.Contains(j.Status))).ToListAsync();
+        return await ToInfosAsync([.. running, .. waiting]);
+    }
+
+    private static readonly JobStatus[] FinishedStatuses = [JobStatus.Success, JobStatus.Failed, JobStatus.Cancelled];
+
+    // Unfinished and not yet running. Listed rather than negated so the status index can find these few among many finished jobs.
+    private static readonly JobStatus[] WaitingStatuses = Enum.GetValues<JobStatus>().Except(FinishedStatuses).Except([JobStatus.Running]).ToArray();
+
     private IQueryable<Job> Listed(JobListFilter filter)
     {
         var jobs = WithPriorities();
@@ -632,6 +646,10 @@ public class JobRepository
         if (filter.WorkerId is { } workerId)
         {
             jobs = jobs.Where(j => j.WorkerId == workerId);
+        }
+        if (filter.FinishedOnly)
+        {
+            jobs = jobs.Where(j => FinishedStatuses.Contains(j.Status));
         }
         return jobs;
     }
@@ -915,6 +933,9 @@ public sealed record JobListFilter
     public Guid? MinWorkerPriorityId { get; init; }
     public Guid? PipelineId { get; init; }
     public Guid? WorkerId { get; init; }
+
+    /// <summary>Only jobs that succeeded, failed or were cancelled.</summary>
+    public bool FinishedOnly { get; init; }
 }
 
 /// <summary>Part of a job list, newest first, and whether the list goes on past either end of it.</summary>

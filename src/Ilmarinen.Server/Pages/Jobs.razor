@@ -1,16 +1,40 @@
 @page "/jobs"
+@using Ilmarinen.Protocol.Responses
 @using Ilmarinen.Server.Services
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@implements IDisposable
+@inject IServiceScopeFactory ScopeFactory
+@inject ILogger<Jobs> Logger
+@inject UIEventService UIEvents
 
 <h1 class="page-title">Jobs</h1>
 
 <FilteredByPriority PriorityId="PriorityFilter" What="jobs of job priority" ClearHref="/jobs" />
 <FilteredByPriority PriorityId="MinWorkerPriorityFilter" What="jobs needing worker priority" ClearHref="/jobs" />
 
+@* Unfinished jobs apart from the history, all of them: in the history's window a job that waits long would fall out of sight while it still waits. *@
 <div class="card">
-    <JobHistory Filter="new JobListFilter { PriorityId = PriorityFilter, MinWorkerPriorityId = MinWorkerPriorityFilter }" StorageKey="jobs" Defaults="JobColumns" />
+    <h2 class="card-title" style="font-size: 1.25rem; margin-bottom: 1rem;">Queue</h2>
+    <JobTable Items="queue" Estimates="estimates" StorageKey="jobs-queue" Defaults="JobColumns" Sortable="true">
+        <Empty>
+            <div style="text-align: center; color: var(--text-secondary);">Nothing running or queued</div>
+        </Empty>
+    </JobTable>
+</div>
+
+<div class="card" style="margin-top: 1rem;">
+    <h2 class="card-title" style="font-size: 1.25rem; margin-bottom: 1rem;">Finished</h2>
+    <JobHistory Filter="history" StorageKey="jobs" Defaults="JobColumns" />
 </div>
 
 @code {
+    private IReadOnlyList<JobInfo>? queue;
+    private IReadOnlyDictionary<Guid, TimeSpan> estimates = new Dictionary<Guid, TimeSpan>();
+    private JobListFilter? listed;
+    private JobListFilter history = new() { FinishedOnly = true };
+    // Counts the queue fetches begun, so one that ends after a later one began can tell its jobs are stale.
+    private int fetches;
     private static readonly IReadOnlyList<string> JobColumns = ["id", "status", "repository", "ref", "script", "worker", "duration"];
 
     /// <summary>Only the jobs of this job priority.</summary>
@@ -20,4 +44,66 @@
     /// <summary>Only the jobs needing this worker priority.</summary>
     [SupplyParameterFromQuery(Name = "minWorkerPriority")]
     public Guid? MinWorkerPriorityFilter { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var filter = new JobListFilter { PriorityId = PriorityFilter, MinWorkerPriorityId = MinWorkerPriorityFilter };
+        // Paging the history changes the query too, which leaves the queue as it was.
+        if (filter == listed)
+        {
+            return;
+        }
+        listed = filter;
+        history = filter with { FinishedOnly = true };
+        await FetchQueueAsync();
+    }
+
+    protected override void OnInitialized()
+    {
+        UIEvents.OnJobsChanged += OnJobsChanged;
+    }
+
+    private async void OnJobsChanged()
+    {
+        try
+        {
+            // On the circuit's dispatcher, as parameter changes are, so the staleness check in FetchQueueAsync sees every fetch begun.
+            await InvokeAsync(async () =>
+            {
+                if (await FetchQueueAsync())
+                {
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (ObjectDisposedException ex)
+        {
+            Logger.LogDebug(ex, "Jobs page went away mid-refresh");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Refreshing the jobs page failed");
+        }
+    }
+
+    /// <summary>Reads the queue the filters name; call it on the dispatcher. False when another fetch began meanwhile, whose queue is the newer one.</summary>
+    private async Task<bool> FetchQueueAsync()
+    {
+        var fetch = ++fetches;
+        using var scope = ScopeFactory.CreateScope();
+        var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        var unfinished = await repo.GetQueueAsync(listed!);
+        var fetchedEstimates = await repo.GetDurationEstimatesAsync(unfinished);
+        if (fetch != fetches)
+        {
+            return false;
+        }
+        (queue, estimates) = (unfinished, fetchedEstimates);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        UIEvents.OnJobsChanged -= OnJobsChanged;
+    }
 }
