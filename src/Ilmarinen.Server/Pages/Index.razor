@@ -46,7 +46,7 @@
 
 <div class="card">
     <h2 class="card-title" style="font-size: 1.25rem; margin-bottom: 1rem;">Recent Jobs</h2>
-    <JobTable Items="recentJobs" StorageKey="dashboard-jobs" Defaults="JobColumns" />
+    <JobTable Items="recentJobs" StorageKey="dashboard-jobs" Defaults="JobColumns" Sortable="true" />
 </div>
 
 @code {
@@ -83,7 +83,7 @@
         using var scope = ScopeFactory.CreateScope();
         var dashboard = scope.ServiceProvider.GetRequiredService<DashboardService>();
         stats = await dashboard.GetStatsAsync();
-        recentJobs = await scope.ServiceProvider.GetRequiredService<JobRepository>().GetRecentAsync(10);
+        recentJobs = (await scope.ServiceProvider.GetRequiredService<JobRepository>().GetNewestAsync(new JobListFilter(), 10)).Jobs;
     }
 
     public void Dispose()

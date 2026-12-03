@@ -24,6 +24,10 @@
     [Parameter, EditorRequired]
     public IReadOnlyList<string> Defaults { get; set; } = [];
 
+    /// <summary>Whether the viewer can sort by a column: not where the viewer pages through the list, since sorting one page would pass for sorting the list.</summary>
+    [Parameter, EditorRequired]
+    public bool Sortable { get; set; }
+
     [Parameter]
     public IReadOnlyCollection<string>? Exclude { get; set; }
 
@@ -53,7 +57,7 @@
             new("min-worker-priority", "Min Worker Priority", job => @<text>@(job.MinWorkerPriority?.Name ?? "Any worker")</text>) { SortKey = job => RankOf(job.MinWorkerPriority), FirstDescending = true },
             new("disk-used", "Disk Used", job => @<text>@(job.DiskUse?.UsedBytes is { } used ? DisplayFormat.Size(used) : "-")</text>) { SortKey = job => job.DiskUse?.UsedBytes, FirstDescending = true },
         ];
-        columns = TableColumns.ShownFirst(catalog, Defaults);
+        columns = TableColumns.ShownFirst(Sortable ? catalog : catalog.Select(c => c with { SortKey = null }).ToList(), Defaults);
     }
 
     protected override async Task OnParametersSetAsync()

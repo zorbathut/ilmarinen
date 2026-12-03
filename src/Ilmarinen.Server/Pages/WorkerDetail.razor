@@ -223,11 +223,11 @@
 
     <div class="card" style="margin-top: 1rem;">
         <h2 class="card-title">Job History</h2>
-        <JobTable Items="jobs" Estimates="estimates" StorageKey="worker-jobs" Defaults="JobColumns" Exclude="WorkerOwnColumns">
+        <JobHistory Filter="new JobListFilter { WorkerId = worker.Id }" StorageKey="worker-jobs" Defaults="JobColumns" Exclude="WorkerOwnColumns">
             <Empty>
                 <div style="text-align: center; color: var(--text-secondary);">No jobs</div>
             </Empty>
-        </JobTable>
+        </JobHistory>
     </div>
 }
 else if (loading)
@@ -244,8 +244,6 @@ else
     public string Id { get; set; } = "";
 
     private WorkerView? worker;
-    private IReadOnlyList<JobInfo>? jobs;
-    private IReadOnlyDictionary<Guid, TimeSpan> estimates = new Dictionary<Guid, TimeSpan>();
     private static readonly IReadOnlyList<string> JobColumns = ["id", "status", "repository", "ref", "script", "duration"];
     private static readonly IReadOnlyCollection<string> WorkerOwnColumns = ["worker"];
     private static readonly IReadOnlyList<string> WorkspaceColumns = ["workspace", "path", "size", "last-used", "delete"];
@@ -479,7 +477,6 @@ else
     {
         using var scope = ScopeFactory.CreateScope();
         var workerRepo = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
-        var jobRepo = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var priorities = scope.ServiceProvider.GetRequiredService<PriorityRepository>();
         priorityOptions = (await priorities.GetAllAsync(PriorityKind.Worker)).Select(PriorityRepository.ToRef).ToList();
         worker = await workerRepo.GetByIdAsync(ulid) is { } view ? (await Scheduler.WithNoRoomAsync([view])).Single() : null;
@@ -489,11 +486,6 @@ else
             macInput = worker.WakeMacAddress;
             macLoaded = true;
         }
-
-        // Assigned together: the job list re-renders every second, and new jobs shown against old estimates would mislabel any that just finished
-        var fetchedJobs = await jobRepo.GetAllAsync(new JobListFilter { WorkerId = ulid });
-        var fetchedEstimates = await jobRepo.GetDurationEstimatesAsync(fetchedJobs);
-        (jobs, estimates) = (fetchedJobs, fetchedEstimates);
     }
 
     private bool IsDeleting(string workspace) =>

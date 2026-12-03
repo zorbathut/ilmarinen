@@ -1,0 +1,185 @@
+@using Ilmarinen.Server.Services
+@using Microsoft.Extensions.DependencyInjection
+@using Microsoft.Extensions.Logging
+@implements IDisposable
+@inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Navigation
+@inject UIEventService UIEvents
+@inject ILogger<JobHistory> Logger
+
+@* A job list a window at a time, newest first, with the window named in the page's URL (?before= or ?after= a job id) so links, reloads and back all keep it; a page therefore holds at most one. The bare URL is the live head; a window further back keeps its jobs and only refreshes them. *@
+@if (error != null)
+{
+    <div class="error-message">@error <a href="@NewestHref">Show the newest jobs</a></div>
+}
+else
+{
+    <JobTable Items="window?.Jobs" Estimates="estimates" StorageKey="@StorageKey" Defaults="Defaults" Exclude="Exclude" Empty="Empty" Sortable="false" />
+    @if (window != null && (window.HasNewer || window.HasOlder || cursor != null))
+    {
+        <div class="job-pager" style="display: flex; gap: 1rem; justify-content: flex-end; margin-top: 0.75rem;">
+            @if (cursor != null)
+            {
+                <a href="@NewestHref">« Newest</a>
+            }
+            @if (window.HasNewer && window.Jobs.Count > 0)
+            {
+                <a href="@CursorHref(JobCursorDirection.After, window.Jobs[0].Id)">‹ Newer</a>
+            }
+            @if (window.HasOlder && window.Jobs.Count > 0)
+            {
+                <a href="@CursorHref(JobCursorDirection.Before, window.Jobs[^1].Id)">Older ›</a>
+            }
+        </div>
+    }
+}
+
+@code {
+    private const int WindowSize = 100;
+
+    [Parameter, EditorRequired]
+    public JobListFilter Filter { get; set; } = null!;
+
+    [Parameter, EditorRequired]
+    public string StorageKey { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Defaults { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyCollection<string>? Exclude { get; set; }
+
+    [Parameter]
+    public RenderFragment? Empty { get; set; }
+
+    [SupplyParameterFromQuery(Name = "before")]
+    public string? Before { get; set; }
+
+    [SupplyParameterFromQuery(Name = "after")]
+    public string? After { get; set; }
+
+    private (JobListFilter Filter, string? Before, string? After)? requested;
+    private JobCursor? cursor;
+    private JobWindow? window;
+    private IReadOnlyDictionary<Guid, TimeSpan> estimates = new Dictionary<Guid, TimeSpan>();
+    private string? error;
+    // Counts the fetches begun, so one that ends after a later one began can tell its jobs are stale.
+    private int fetches;
+
+    /// <summary>The cursor the page's query names: null for neither, the newest jobs. Error is set, for the viewer, when they name no cursor that can be followed.</summary>
+    public static (JobCursor? Cursor, string? Error) ParseCursor(string? before, string? after)
+    {
+        if (before != null && after != null)
+        {
+            return (null, "A job list can be read before a job or after one, not both.");
+        }
+        var (direction, text) = before != null ? (JobCursorDirection.Before, before) : (JobCursorDirection.After, after);
+        if (text == null)
+        {
+            return (null, null);
+        }
+        if (!Guid.TryParse(text, out var jobId))
+        {
+            return (null, $"\"{text}\" isn't a job id.");
+        }
+        return (new JobCursor(direction, jobId), null);
+    }
+
+    private string NewestHref
+    {
+        get
+        {
+            return Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["before"] = null, ["after"] = null });
+        }
+    }
+
+    private string CursorHref(JobCursorDirection direction, Guid jobId)
+    {
+        return Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["before"] = direction == JobCursorDirection.Before ? jobId.ToString() : null,
+            ["after"] = direction == JobCursorDirection.After ? jobId.ToString() : null,
+        });
+    }
+
+    protected override void OnInitialized()
+    {
+        UIEvents.OnJobsChanged += OnJobsChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // The page re-renders this for its own reasons too; only a different list or window is worth a fetch.
+        if (requested == (Filter, Before, After))
+        {
+            return;
+        }
+        requested = (Filter, Before, After);
+        (cursor, error) = ParseCursor(Before, After);
+        if (error != null)
+        {
+            window = null;
+            fetches++;
+            return;
+        }
+        await FetchAsync();
+    }
+
+    private async void OnJobsChanged()
+    {
+        try
+        {
+            // On the circuit's dispatcher, as parameter changes are, so the staleness check in FetchAsync sees every fetch begun.
+            await InvokeAsync(async () =>
+            {
+                if (error == null && await FetchAsync())
+                {
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (ObjectDisposedException ex)
+        {
+            Logger.LogDebug(ex, "Job list went away mid-refresh");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Refreshing a job list failed");
+        }
+    }
+
+    /// <summary>Reads the window the parameters name; call it on the dispatcher. False when another fetch began meanwhile, as when the viewer moves to another window while a refresh of the last one is under way, or two job events land together: the later fetch shows its own jobs, so this one's are dropped.</summary>
+    private async Task<bool> FetchAsync()
+    {
+        var fetch = ++fetches;
+        var (filter, at) = (Filter, cursor);
+
+        using var scope = ScopeFactory.CreateScope();
+        var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        var fetched = at == null ? await repo.GetNewestAsync(filter, WindowSize) : await repo.GetWindowAsync(filter, at, WindowSize);
+        // Assigned together: the jobs re-render every second, and new jobs shown against old estimates would mislabel any that just finished
+        var fetchedEstimates = fetched != null ? await repo.GetDurationEstimatesAsync(fetched.Jobs) : new Dictionary<Guid, TimeSpan>();
+        if (fetch != fetches)
+        {
+            return false;
+        }
+
+        if (fetched == null)
+        {
+            (window, estimates, error) = (null, new Dictionary<Guid, TimeSpan>(), $"There is no job {at!.JobId}, so no jobs before or after it.");
+            return true;
+        }
+        // Newer jobs, when there are none newer still, are the newest: show them as the live head, which follows new jobs as a window can't.
+        if (at is { Direction: JobCursorDirection.After } && !fetched.HasNewer)
+        {
+            Navigation.NavigateTo(NewestHref, replace: true);
+        }
+        (window, estimates) = (fetched, fetchedEstimates);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        UIEvents.OnJobsChanged -= OnJobsChanged;
+    }
+}

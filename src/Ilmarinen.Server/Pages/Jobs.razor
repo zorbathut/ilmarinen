@@ -1,12 +1,5 @@
 @page "/jobs"
-@using Ilmarinen.Protocol.Responses
 @using Ilmarinen.Server.Services
-@using Microsoft.Extensions.DependencyInjection
-@using Microsoft.Extensions.Logging
-@implements IDisposable
-@inject IServiceScopeFactory ScopeFactory
-@inject ILogger<Jobs> Logger
-@inject UIEventService UIEvents
 
 <h1 class="page-title">Jobs</h1>
 
@@ -14,12 +7,10 @@
 <FilteredByPriority PriorityId="MinWorkerPriorityFilter" What="jobs needing worker priority" ClearHref="/jobs" />
 
 <div class="card">
-    <JobTable Items="jobs" Estimates="estimates" StorageKey="jobs" Defaults="JobColumns" />
+    <JobHistory Filter="new JobListFilter { PriorityId = PriorityFilter, MinWorkerPriorityId = MinWorkerPriorityFilter }" StorageKey="jobs" Defaults="JobColumns" />
 </div>
 
 @code {
-    private IReadOnlyList<JobInfo>? jobs;
-    private IReadOnlyDictionary<Guid, TimeSpan> estimates = new Dictionary<Guid, TimeSpan>();
     private static readonly IReadOnlyList<string> JobColumns = ["id", "status", "repository", "ref", "script", "worker", "duration"];
 
     /// <summary>Only the jobs of this job priority.</summary>
@@ -29,44 +20,4 @@
     /// <summary>Only the jobs needing this worker priority.</summary>
     [SupplyParameterFromQuery(Name = "minWorkerPriority")]
     public Guid? MinWorkerPriorityFilter { get; set; }
-
-    protected override async Task OnParametersSetAsync()
-    {
-        (jobs, estimates) = await FetchJobsAsync();
-    }
-
-    protected override void OnInitialized()
-    {
-        UIEvents.OnJobsChanged += OnJobsChanged;
-    }
-
-    private async void OnJobsChanged()
-    {
-        try
-        {
-            (jobs, estimates) = await FetchJobsAsync();
-            await InvokeAsync(StateHasChanged);
-        }
-        catch (ObjectDisposedException ex)
-        {
-            Logger.LogDebug(ex, "Jobs page went away mid-refresh");
-        }
-        catch (Exception ex)
-        {
-            Logger.LogWarning(ex, "Refreshing the jobs page failed");
-        }
-    }
-
-    private async Task<(IReadOnlyList<JobInfo> Jobs, IReadOnlyDictionary<Guid, TimeSpan> Estimates)> FetchJobsAsync()
-    {
-        using var scope = ScopeFactory.CreateScope();
-        var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
-        var all = await repo.GetAllAsync(new JobListFilter { PriorityId = PriorityFilter, MinWorkerPriorityId = MinWorkerPriorityFilter });
-        return (all, await repo.GetDurationEstimatesAsync(all));
-    }
-
-    public void Dispose()
-    {
-        UIEvents.OnJobsChanged -= OnJobsChanged;
-    }
 }

@@ -568,16 +568,50 @@ public class JobRepository
             .FirstOrDefaultAsync();
     }
 
-    /// <summary>Every job of the list, newest first.</summary>
+    /// <summary>Every job of the list, newest first. Unbounded, so for the REST API's job list only: a page shows a window of it (<see cref="GetWindowAsync"/>).</summary>
     public async Task<IReadOnlyList<JobInfo>> GetAllAsync(JobListFilter filter)
     {
         return await ToInfosAsync(await NewestFirst(Listed(filter)).ToListAsync());
     }
 
-    /// <summary>The newest <paramref name="count"/> jobs, newest first.</summary>
-    public async Task<IReadOnlyList<JobInfo>> GetRecentAsync(int count)
+    /// <summary>The newest <paramref name="size"/> jobs of the list, newest first.</summary>
+    public async Task<JobWindow> GetNewestAsync(JobListFilter filter, int size)
     {
-        return await ToInfosAsync(await NewestFirst(Listed(new JobListFilter())).Take(count).ToListAsync());
+        var head = await NewestFirst(Listed(filter)).Take(size + 1).ToListAsync();
+        return new JobWindow(await ToInfosAsync(head.Take(size).ToList()), HasOlder: head.Count > size, HasNewer: false);
+    }
+
+    /// <summary>
+    /// Up to <paramref name="size"/> jobs of the list just older or just newer than the <paramref name="cursor"/>'s job, newest first. Positions are (CreatedAt, Id), compared in the database, so jobs created in the same instant still page without a gap or a repeat. The cursor's job is a position in time and need not be on the list itself. Null when the cursor's job doesn't exist.
+    /// </summary>
+    public async Task<JobWindow?> GetWindowAsync(JobListFilter filter, JobCursor cursor, int size)
+    {
+        var listed = Listed(filter);
+        var at = await _db.Jobs.Where(j => j.Id == cursor.JobId).Select(j => (DateTime?)j.CreatedAt).FirstOrDefaultAsync();
+        if (at == null)
+        {
+            return null;
+        }
+        // Npgsql compares row values only when both sides are built in the query, not when one is a captured tuple
+        var atTime = at.Value;
+        var atId = cursor.JobId;
+
+        if (cursor.Direction == JobCursorDirection.Before)
+        {
+            var older = await NewestFirst(listed.Where(j => EF.Functions.LessThan(ValueTuple.Create(j.CreatedAt, j.Id), ValueTuple.Create(atTime, atId)))).Take(size + 1).ToListAsync();
+            var hasNewer = await listed.AnyAsync(j => EF.Functions.GreaterThanOrEqual(ValueTuple.Create(j.CreatedAt, j.Id), ValueTuple.Create(atTime, atId)));
+            return new JobWindow(await ToInfosAsync(older.Take(size).ToList()), HasOlder: older.Count > size, HasNewer: hasNewer);
+        }
+
+        var newer = await listed.Where(j => EF.Functions.GreaterThan(ValueTuple.Create(j.CreatedAt, j.Id), ValueTuple.Create(atTime, atId)))
+            .OrderBy(j => j.CreatedAt)
+            .ThenBy(j => j.Id)
+            .Take(size + 1)
+            .ToListAsync();
+        var hasOlder = await listed.AnyAsync(j => EF.Functions.LessThanOrEqual(ValueTuple.Create(j.CreatedAt, j.Id), ValueTuple.Create(atTime, atId)));
+        var window = newer.Take(size).ToList();
+        window.Reverse();
+        return new JobWindow(await ToInfosAsync(window), HasOlder: hasOlder, HasNewer: newer.Count > size);
     }
 
     private IQueryable<Job> Listed(JobListFilter filter)
@@ -882,6 +916,19 @@ public sealed record JobListFilter
     public Guid? PipelineId { get; init; }
     public Guid? WorkerId { get; init; }
 }
+
+/// <summary>Part of a job list, newest first, and whether the list goes on past either end of it.</summary>
+public sealed record JobWindow(IReadOnlyList<JobInfo> Jobs, bool HasOlder, bool HasNewer);
+
+/// <summary>A job list's jobs older (Before) or newer (After) than one job: newer is After, as in the log feed's after.</summary>
+public enum JobCursorDirection
+{
+    Before,
+    After
+}
+
+/// <summary>Where a window of a job list sits: just older (Before) or just newer (After) than one job.</summary>
+public sealed record JobCursor(JobCursorDirection Direction, Guid JobId);
 
 /// <summary>A job Running for a worker; PuntPending when an operator has punted this run (<see cref="JobRepository.TryRequestPuntAsync"/>).</summary>
 public record RunningAssignment(Guid JobId, Guid? AssignmentId, Guid? WorkerInstanceId, bool PuntPending);

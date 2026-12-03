@@ -209,7 +209,7 @@
 
     <div class="card" style="margin-top: 1rem;">
         <h2 class="card-title" style="font-size: 1.25rem; margin-bottom: 1rem;">Jobs</h2>
-        <JobTable Items="jobs" StorageKey="pipeline-jobs" Defaults="JobColumns" Exclude="PipelineOwnColumns" />
+        <JobHistory Filter="new JobListFilter { PipelineId = pipeline.Id }" StorageKey="pipeline-jobs" Defaults="JobColumns" Exclude="PipelineOwnColumns" />
     </div>
 }
 else if (loading)
@@ -226,7 +226,6 @@ else
     public string Id { get; set; } = "";
 
     private PipelineInfo? pipeline;
-    private IReadOnlyList<JobInfo>? jobs;
     private static readonly IReadOnlyList<string> JobColumns = ["id", "status", "ref", "worker", "created", "completed"];
     private static readonly IReadOnlyCollection<string> PipelineOwnColumns = ["pipeline"];
     private IReadOnlyList<RepositoryInfo>? repositories;
@@ -286,16 +285,11 @@ else
         {
             using var scope = ScopeFactory.CreateScope();
             var pipelineRepo = scope.ServiceProvider.GetRequiredService<PipelineRepository>();
-            var jobRepo = scope.ServiceProvider.GetRequiredService<JobRepository>();
             var priorityRepo = scope.ServiceProvider.GetRequiredService<PriorityRepository>();
 
             workerPriorities = await priorityRepo.GetAllAsync(PriorityKind.Worker);
             jobPriorities = await priorityRepo.GetAllAsync(PriorityKind.Job);
             pipeline = await pipelineRepo.GetAsync(ulid);
-            if (pipeline != null)
-            {
-                jobs = await jobRepo.GetAllAsync(new JobListFilter { PipelineId = ulid });
-            }
         }
     }
 
