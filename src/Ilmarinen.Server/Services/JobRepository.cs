@@ -568,34 +568,48 @@ public class JobRepository
             .FirstOrDefaultAsync();
     }
 
-    /// <summary>Every job, newest first, or only those of a job priority, or needing a worker priority.</summary>
-    public async Task<IReadOnlyList<JobInfo>> GetAllAsync(Guid? priorityId = null, Guid? minWorkerPriorityId = null)
+    /// <summary>Every job of the list, newest first.</summary>
+    public async Task<IReadOnlyList<JobInfo>> GetAllAsync(JobListFilter filter)
     {
-        var workerNames = await _db.Workers.ToDictionaryAsync(w => w.Id, w => w.Name);
-        var pipelineNames = await _db.Pipelines.ToDictionaryAsync(p => p.Id, p => p.Name);
-
-        var jobs = await WithPriorities()
-            .Where(j => priorityId == null || j.PriorityId == priorityId)
-            .Where(j => minWorkerPriorityId == null || j.MinWorkerPriorityId == minWorkerPriorityId)
-            .OrderByDescending(j => j.CreatedAt)
-            .ToListAsync();
-
-        var retryablePipelines = await GetRetryablePipelineIdsAsync();
-
-        return jobs.Select(j => ToJobInfo(j,
-            workerName: j.WorkerId != null && workerNames.TryGetValue(j.WorkerId.Value, out var wName) ? wName : null,
-            pipelineName: j.PipelineId != null && pipelineNames.TryGetValue(j.PipelineId.Value, out var pName) ? pName : null,
-            retryablePipelines: retryablePipelines)).ToList();
+        return await ToInfosAsync(await NewestFirst(Listed(filter)).ToListAsync());
     }
 
     /// <summary>The newest <paramref name="count"/> jobs, newest first.</summary>
     public async Task<IReadOnlyList<JobInfo>> GetRecentAsync(int count)
     {
-        var jobs = await WithPriorities()
-            .OrderByDescending(j => j.CreatedAt)
-            .Take(count)
-            .ToListAsync();
+        return await ToInfosAsync(await NewestFirst(Listed(new JobListFilter())).Take(count).ToListAsync());
+    }
 
+    private IQueryable<Job> Listed(JobListFilter filter)
+    {
+        var jobs = WithPriorities();
+        if (filter.PriorityId is { } priorityId)
+        {
+            jobs = jobs.Where(j => j.PriorityId == priorityId);
+        }
+        if (filter.MinWorkerPriorityId is { } minWorkerPriorityId)
+        {
+            jobs = jobs.Where(j => j.MinWorkerPriorityId == minWorkerPriorityId);
+        }
+        if (filter.PipelineId is { } pipelineId)
+        {
+            jobs = jobs.Where(j => j.PipelineId == pipelineId);
+        }
+        if (filter.WorkerId is { } workerId)
+        {
+            jobs = jobs.Where(j => j.WorkerId == workerId);
+        }
+        return jobs;
+    }
+
+    private static IQueryable<Job> NewestFirst(IQueryable<Job> jobs)
+    {
+        return jobs.OrderByDescending(j => j.CreatedAt).ThenByDescending(j => j.Id);
+    }
+
+    /// <summary>The jobs as the UI and API show them, with the names of their workers and pipelines.</summary>
+    private async Task<IReadOnlyList<JobInfo>> ToInfosAsync(IReadOnlyList<Job> jobs)
+    {
         var workerIds = jobs.Where(j => j.WorkerId != null).Select(j => j.WorkerId!.Value).Distinct().ToList();
         var pipelineIds = jobs.Where(j => j.PipelineId != null).Select(j => j.PipelineId!.Value).Distinct().ToList();
         var workerNames = await _db.Workers.Where(w => workerIds.Contains(w.Id)).ToDictionaryAsync(w => w.Id, w => w.Name);
@@ -605,24 +619,6 @@ public class JobRepository
         return jobs.Select(j => ToJobInfo(j,
             workerName: j.WorkerId != null && workerNames.TryGetValue(j.WorkerId.Value, out var wName) ? wName : null,
             pipelineName: j.PipelineId != null && pipelineNames.TryGetValue(j.PipelineId.Value, out var pName) ? pName : null,
-            retryablePipelines: retryablePipelines)).ToList();
-    }
-
-    public async Task<IReadOnlyList<JobInfo>> GetByPipelineAsync(Guid pipelineId)
-    {
-        var workerNames = await _db.Workers.ToDictionaryAsync(w => w.Id, w => w.Name);
-        var pipelineName = await _db.Pipelines.Where(p => p.Id == pipelineId).Select(p => p.Name).FirstOrDefaultAsync();
-
-        var jobs = await WithPriorities()
-            .Where(j => j.PipelineId == pipelineId)
-            .OrderByDescending(j => j.CreatedAt)
-            .ToListAsync();
-
-        var retryablePipelines = await GetRetryablePipelineIdsAsync();
-
-        return jobs.Select(j => ToJobInfo(j,
-            workerName: j.WorkerId != null && workerNames.TryGetValue(j.WorkerId.Value, out var wName) ? wName : null,
-            pipelineName: pipelineName,
             retryablePipelines: retryablePipelines)).ToList();
     }
 
@@ -734,24 +730,6 @@ public class JobRepository
             return sample[middle];
         }
         return (sample[middle - 1] + sample[middle]) / 2;
-    }
-
-    public async Task<IReadOnlyList<JobInfo>> GetByWorkerAsync(Guid workerId)
-    {
-        var workerName = await _db.Workers.Where(w => w.Id == workerId).Select(w => w.Name).FirstOrDefaultAsync();
-        var pipelineNames = await _db.Pipelines.ToDictionaryAsync(p => p.Id, p => p.Name);
-
-        var jobs = await WithPriorities()
-            .Where(j => j.WorkerId == workerId)
-            .OrderByDescending(j => j.CreatedAt)
-            .ToListAsync();
-
-        var retryablePipelines = await GetRetryablePipelineIdsAsync();
-
-        return jobs.Select(j => ToJobInfo(j,
-            workerName: workerName,
-            pipelineName: j.PipelineId != null && pipelineNames.TryGetValue(j.PipelineId.Value, out var pName) ? pName : null,
-            retryablePipelines: retryablePipelines)).ToList();
     }
 
     /// <summary>The order dispatch takes queued jobs in: highest priority first, oldest first among equals. The queue forecast reads the queue in this same order, so it simulates the dispatch that really happens.</summary>
@@ -894,6 +872,15 @@ public class JobRepository
                 : null
         };
     }
+}
+
+/// <summary>Which jobs a job list holds; every field left unset lets every job through.</summary>
+public sealed record JobListFilter
+{
+    public Guid? PriorityId { get; init; }
+    public Guid? MinWorkerPriorityId { get; init; }
+    public Guid? PipelineId { get; init; }
+    public Guid? WorkerId { get; init; }
 }
 
 /// <summary>A job Running for a worker; PuntPending when an operator has punted this run (<see cref="JobRepository.TryRequestPuntAsync"/>).</summary>

@@ -294,7 +294,7 @@ else
             pipeline = await pipelineRepo.GetAsync(ulid);
             if (pipeline != null)
             {
-                jobs = await jobRepo.GetByPipelineAsync(ulid);
+                jobs = await jobRepo.GetAllAsync(new JobListFilter { PipelineId = ulid });
             }
         }
     }

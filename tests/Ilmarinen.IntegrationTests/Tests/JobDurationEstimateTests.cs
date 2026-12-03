@@ -153,7 +153,7 @@ public class JobDurationEstimateTests
 
             using var scope = _fixture.Services.CreateScope();
             var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
-            var jobs = (await repo.GetAllAsync()).Where(j => j.RepoUrl == _repoUrl).ToList();
+            var jobs = (await repo.GetAllAsync(new JobListFilter())).Where(j => j.RepoUrl == _repoUrl).ToList();
             var estimates = await repo.GetDurationEstimatesAsync(jobs);
 
             Assert.That(estimates[first], Is.EqualTo(Minutes(3)));
@@ -181,7 +181,7 @@ public class JobDurationEstimateTests
 
             using var scope = _fixture.Services.CreateScope();
             var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
-            var finished = (await repo.GetAllAsync()).Where(j => j.RepoUrl == _repoUrl).ToList();
+            var finished = (await repo.GetAllAsync(new JobListFilter())).Where(j => j.RepoUrl == _repoUrl).ToList();
             var estimates = await repo.GetDurationEstimatesAsync(finished);
 
             Assert.That(finished, Is.Not.Empty);

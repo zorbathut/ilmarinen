@@ -147,7 +147,7 @@ public class JobsController : ControllerBase
     {
         var priorityId = priority != null ? (await priorities.ResolveAsync(PriorityKind.Job, priority)).Id : (Guid?)null;
         var minWorkerPriorityId = minWorkerPriority != null ? (await priorities.ResolveAsync(PriorityKind.Worker, minWorkerPriority)).Id : (Guid?)null;
-        return Ok(await _jobs.GetAllAsync(priorityId, minWorkerPriorityId));
+        return Ok(await _jobs.GetAllAsync(new JobListFilter { PriorityId = priorityId, MinWorkerPriorityId = minWorkerPriorityId }));
     }
 
     /// <summary>

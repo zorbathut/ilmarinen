@@ -491,7 +491,7 @@ else
         }
 
         // Assigned together: the job list re-renders every second, and new jobs shown against old estimates would mislabel any that just finished
-        var fetchedJobs = await jobRepo.GetByWorkerAsync(ulid);
+        var fetchedJobs = await jobRepo.GetAllAsync(new JobListFilter { WorkerId = ulid });
         var fetchedEstimates = await jobRepo.GetDurationEstimatesAsync(fetchedJobs);
         (jobs, estimates) = (fetchedJobs, fetchedEstimates);
     }

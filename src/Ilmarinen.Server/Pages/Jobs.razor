@@ -61,7 +61,7 @@
     {
         using var scope = ScopeFactory.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<JobRepository>();
-        var all = await repo.GetAllAsync(PriorityFilter, MinWorkerPriorityFilter);
+        var all = await repo.GetAllAsync(new JobListFilter { PriorityId = PriorityFilter, MinWorkerPriorityId = MinWorkerPriorityFilter });
         return (all, await repo.GetDurationEstimatesAsync(all));
     }
 
