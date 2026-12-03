@@ -21,7 +21,10 @@ public class DashboardService
 
     public async Task<DashboardStats> GetStatsAsync()
     {
-        var jobs = await _db.Jobs.ToListAsync();
+        var byStatus = await _db.Jobs
+            .GroupBy(j => j.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Status, g => g.Count);
         var totalWorkers = await _db.Workers.CountAsync();
         var pipelineCount = await _db.Pipelines.CountAsync();
 
@@ -31,11 +34,11 @@ public class DashboardService
 
         return new DashboardStats
         {
-            TotalJobs = jobs.Count,
-            RunningJobs = jobs.Count(j => j.Status == JobStatus.Running),
-            QueuedJobs = jobs.Count(j => j.Status == JobStatus.Queued),
-            SuccessfulJobs = jobs.Count(j => j.Status == JobStatus.Success),
-            FailedJobs = jobs.Count(j => j.Status == JobStatus.Failed),
+            TotalJobs = byStatus.Values.Sum(),
+            RunningJobs = byStatus.GetValueOrDefault(JobStatus.Running),
+            QueuedJobs = byStatus.GetValueOrDefault(JobStatus.Queued),
+            SuccessfulJobs = byStatus.GetValueOrDefault(JobStatus.Success),
+            FailedJobs = byStatus.GetValueOrDefault(JobStatus.Failed),
             TotalWorkers = totalWorkers,
             ConnectedWorkers = connectedWorkers,
             TotalPipelines = pipelineCount
