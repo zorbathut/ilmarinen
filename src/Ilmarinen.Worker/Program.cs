@@ -33,6 +33,11 @@ var minFreeBytes = Environment.GetEnvironmentVariable("ILMARINEN_MIN_FREE_GB") i
         ? (long)(gb * 1024 * 1024 * 1024)
         : throw new InvalidOperationException($"ILMARINEN_MIN_FREE_GB must be a number of gigabytes, 0 or more; got '{minFreeGb}'.")
     : (long?)null;
+var pruneDanglingImages = Environment.GetEnvironmentVariable("ILMARINEN_PRUNE_DANGLING_IMAGES") is { } prune
+    ? bool.TryParse(prune, out var pruneValue)
+        ? pruneValue
+        : throw new InvalidOperationException($"ILMARINEN_PRUNE_DANGLING_IMAGES must be true or false; got '{prune}'.")
+    : (bool?)null;
 
 var config = new WorkerConfig
 {
@@ -42,7 +47,8 @@ var config = new WorkerConfig
     BundleHash = bundleHash,
     MetricsInterval = metricsInterval ?? WorkerConfig.DefaultMetricsInterval,
     InUseIdleTime = inUseIdleTime ?? WorkerConfig.DefaultInUseIdleTime,
-    MinFreeBytes = minFreeBytes ?? WorkerConfig.DefaultMinFreeBytes
+    MinFreeBytes = minFreeBytes ?? WorkerConfig.DefaultMinFreeBytes,
+    PruneDanglingImages = pruneDanglingImages ?? WorkerConfig.DefaultPruneDanglingImages
 };
 
 var builder = Host.CreateApplicationBuilder(args);

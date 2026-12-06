@@ -123,7 +123,7 @@ public class WorkerService : BackgroundService
         _config.HostWorkspacePath = hostPath;
         _config.WorkerContainerId = containerId;
 
-        _dockerSweeper = new DockerSweeper(await DetectDockerOwnerAsync(stoppingToken), _logger);
+        _dockerSweeper = new DockerSweeper(await DetectDockerOwnerAsync(stoppingToken), _config.PruneDanglingImages, _logger);
 
         // The first diagnostic needs no server: it runs while the worker connects, and Resume carries whatever it has reached.
         await TryStartDiagnosticAsync(unprompted: true, DiagnosticTrigger.Automatic);

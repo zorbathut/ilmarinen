@@ -17,16 +17,22 @@ namespace Ilmarinen.Worker.Services;
 /// </summary>
 internal sealed class DockerSweeper
 {
+    public static readonly TimeSpan DanglingGrace = TimeSpan.FromHours(24);
+
     private readonly ResourceOwner? _owner;
     private readonly ILogger _logger;
 
-    public DockerSweeper(ResourceOwner? owner, ILogger logger)
+    // Only the sweep loop touches it, one sweep at a time.
+    private readonly DanglingImagePruner? _pruner;
+
+    public DockerSweeper(ResourceOwner? owner, bool pruneDanglingImages, ILogger logger)
     {
         _owner = owner;
         _logger = logger;
+        _pruner = pruneDanglingImages ? new DanglingImagePruner(DanglingGrace) : null;
     }
 
-    /// <summary>Reaps, and returns the report for the worker page.</summary>
+    /// <summary>Reaps, prunes dangling images if configured to, and returns the report for the worker page.</summary>
     public async Task<DockerLeftoversReport> SweepAsync(CancellationToken cancellationToken)
     {
         using var client = DockerClientFactory.Create();
@@ -35,6 +41,15 @@ internal sealed class DockerSweeper
         if (reaped.ContainersRemoved + reaped.NetworksRemoved + reaped.ImagesRemoved > 0)
         {
             _logger.LogInformation("Docker sweep removed what dead owners left: {Containers} containers, {Networks} networks, {Images} images", reaped.ContainersRemoved, reaped.NetworksRemoved, reaped.ImagesRemoved);
+        }
+
+        if (_pruner != null)
+        {
+            var pruned = await _pruner.PruneAsync(client, DateTimeOffset.UtcNow, message => _logger.LogWarning("Docker sweep: {Message}", message), cancellationToken);
+            if (pruned > 0)
+            {
+                _logger.LogInformation("Docker sweep pruned {Count} dangling images", pruned);
+            }
         }
 
         foreach (var stuck in reaped.NetworksStuck)

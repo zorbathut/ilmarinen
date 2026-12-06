@@ -383,6 +383,7 @@ Everything Ilmarinen creates on a Docker daemon is removed by its creator when i
 - **Unknowns are leftovers.** Workers report them (protocol v3) and the worker page lists them with a delete button. The server hides those another connected worker made, or made in the PID namespace of a connected worker on the same daemon, since that worker judges them itself.
   - A single delete names a leftover the worker reported. The worker judges it again and deletes it only if it is still a leftover.
   - "Delete all" lets the worker delete every leftover older than a day, including those beyond the report's cap. It spares what connected workers made and anything in a newer schema. A disconnected sibling's runs are protected only by the day.
+- **Workers also prune dangling images** that they have seen dangling for a day (`DanglingImagePruner`; `ILMARINEN_PRUNE_DANGLING_IMAGES=false` turns it off). The BuildKit cache is left to BuildKit.
 
 ### Worker Self-Update (launcher mode)
 
