@@ -120,8 +120,9 @@ public class TestPostgresContainer : IAsyncDisposable
                 await conn.OpenAsync();
                 return;
             }
-            catch
+            catch (Exception ex) when (ex is SocketException or Npgsql.NpgsqlException)
             {
+                // Not listening yet, or listening but not yet accepting connections: both are what starting looks like.
                 if (!warned && DateTime.UtcNow - start > warnAfter)
                 {
                     warned = true;
@@ -168,9 +169,13 @@ public class TestPostgresContainer : IAsyncDisposable
             {
                 await _client.Containers.StopContainerAsync(_containerId, new ContainerStopParameters());
             }
-            catch
+            catch (DockerContainerNotFoundException)
             {
-                // Container might already be stopped/removed (AutoRemove=true)
+                // Already stopped, and so already removed (AutoRemove).
+            }
+            catch (DockerApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Conflict)
+            {
+                // Already stopped, and AutoRemove is removing it.
             }
         }
         _client.Dispose();
