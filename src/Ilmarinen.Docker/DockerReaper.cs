@@ -61,10 +61,16 @@ public sealed class DockerReaper
         _warn = warn;
     }
 
-    /// <summary>The tag for an image a run builds without one: removed by a reaper once the run's network is gone.</summary>
+    /// <summary>The tag for an image a run builds without one: removed when the run ends, or by a reaper once the run's network is gone.</summary>
     public static string BuildTagFor(string networkName)
     {
         return $"{BuildRepository}:{NetworkGuid(networkName)}-{Guid.NewGuid():N}";
+    }
+
+    /// <summary>The reference filter matching every tag <see cref="BuildTagFor"/> gives for a network.</summary>
+    internal static string BuildTagFilterFor(string networkName)
+    {
+        return $"{BuildRepository}:{NetworkGuid(networkName)}-*";
     }
 
     private static string NetworkGuid(string networkName)
@@ -340,6 +346,21 @@ public sealed class DockerReaper
                 ["reference"] = new Dictionary<string, bool> { [reference ?? $"{BuildRepository}:*"] = true }
             }
         }, cancellationToken);
+    }
+
+    /// <summary>Removes the auto-tagged images a run built: what PipelineRunner calls as the run ends.</summary>
+    internal async Task RemoveBuildImagesOfAsync(string networkName, CancellationToken cancellationToken)
+    {
+        foreach (var image in await ListBuildImagesAsync(BuildTagFilterFor(networkName), cancellationToken))
+        {
+            foreach (var tag in image.RepoTags ?? [])
+            {
+                if (BuildTag.IsMatch(tag))
+                {
+                    await RemoveImageTagAsync(tag, cancellationToken);
+                }
+            }
+        }
     }
 
     private async Task<bool> RemoveContainerAsync(string id, CancellationToken cancellationToken)

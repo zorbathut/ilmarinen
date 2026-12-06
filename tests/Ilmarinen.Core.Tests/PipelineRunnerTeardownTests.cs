@@ -1,4 +1,5 @@
 using Docker.DotNet.Models;
+using Docker.DotNet;
 using Ilmarinen.Docker;
 using Ilmarinen.Scripting;
 using NUnit.Framework;
@@ -134,6 +135,63 @@ public class PipelineRunnerTeardownTests
         finally
         {
             Directory.Delete(workDir, recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task RunAsync_ImagesBuiltWithoutATag_AreGoneAfterTheRun_AndTaggedOnesStay()
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), $"ilmarinen-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+        var keptTag = $"ilmarinen-test-keep:{Guid.NewGuid():N}";
+        using var client = DockerClientFactory.Create();
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(workDir, "Dockerfile"), $"FROM alpine:latest\nLABEL ilmarinen-test={Guid.NewGuid():N}\n");
+            var scriptPath = Path.Combine(workDir, "build.csx");
+            await File.WriteAllTextAsync(scriptPath, $$"""
+                Step("build")
+                    .Image("docker:cli")
+                    .Run(async ctx => {
+                        var untagged = await ctx.BuildImage("/workspace/Dockerfile", null, "/workspace");
+                        await ctx.BuildImage("/workspace/Dockerfile", "{{keptTag}}", "/workspace");
+                        await ctx.Shell($"printf '%s' {untagged.Reference} > /workspace/untagged");
+                    });
+                """);
+
+            var scriptResult = await PipelineScript.LoadAsync(scriptPath);
+            using var runner = new PipelineRunner(workDir: workDir);
+            Assert.That(await runner.RunAsync(scriptResult.Steps).WaitAsync(Cap), Is.True);
+
+            var untaggedTag = await File.ReadAllTextAsync(Path.Combine(workDir, "untagged"));
+            Assert.Multiple(async () =>
+            {
+                Assert.That(untaggedTag, Does.StartWith("ilmarinen-build:"));
+                Assert.That(await ImageExistsAsync(client, untaggedTag), Is.False, "an image built without a tag is the run's");
+                Assert.That(await ImageExistsAsync(client, keptTag), Is.True, "a tag the script chose is the script's");
+            });
+        }
+        finally
+        {
+            Directory.Delete(workDir, recursive: true);
+            if (await ImageExistsAsync(client, keptTag))
+            {
+                await client.Images.DeleteImageAsync(keptTag, new ImageDeleteParameters());
+            }
+        }
+    }
+
+    private static async Task<bool> ImageExistsAsync(DockerClient client, string reference)
+    {
+        try
+        {
+            await client.Images.InspectImageAsync(reference);
+            return true;
+        }
+        catch (DockerImageNotFoundException)
+        {
+            return false;
         }
     }
 

@@ -456,7 +456,7 @@ public class PipelineRunner : IDisposable
     }
 
     /// <summary>
-    /// Takes the run's network down with everything the run left: containers a cancelled step never got to stop (its services and nested containers, started or not: the shell that would have stopped them died with the step container), then the network. Best-effort: what fails here is left for a reaper, so it leaves a breadcrumb.
+    /// Takes the run's network down with everything the run left: containers a cancelled step never got to stop (its services and nested containers, started or not: the shell that would have stopped them died with the step container), then the images it built without a tag, then the network. Best-effort: what fails here is left for a reaper, so it leaves a breadcrumb.
     /// </summary>
     private async Task RemoveNetworkAsync(string name, ResourceOwner? owner)
     {
@@ -480,6 +480,8 @@ public class PipelineRunner : IDisposable
         try
         {
             await reaper.RemoveNetworkMembersAsync(name, default);
+            // After the containers, which may be running one of them.
+            await reaper.RemoveBuildImagesOfAsync(name, default);
             await _client.Networks.DeleteNetworkAsync(name);
         }
         catch (Exception ex)
