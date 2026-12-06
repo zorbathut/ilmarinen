@@ -466,6 +466,33 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
         return SessionAnswer.Ok;
     }
 
+    /// <summary>For the worker page only: unlike workspace usage, leftovers touch neither readiness nor dispatch, so this neither dispatches nor takes the session lock.</summary>
+    public SessionAnswer ReportDockerLeftovers(DockerLeftoversReport report)
+    {
+        if (_sessions.ByConnection(Context.ConnectionId) is not { } session)
+        {
+            return SessionAnswer.Fenced;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        scope.ServiceProvider.GetRequiredService<DockerLeftoversService>().SetReport(session.WorkerId, report);
+        _uiEvents.NotifyWorkersChanged();
+        return SessionAnswer.Ok;
+    }
+
+    /// <summary>The answer to an operator's request to delete one leftover.</summary>
+    public SessionAnswer DockerLeftoverDeleted(DockerLeftoverRef leftover, DockerLeftoverDeleteResult result)
+    {
+        if (_sessions.ByConnection(Context.ConnectionId) is null)
+        {
+            return SessionAnswer.Fenced;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        scope.ServiceProvider.GetRequiredService<DockerLeftoversService>().Complete(Context.ConnectionId, leftover, result);
+        return SessionAnswer.Ok;
+    }
+
     /// <summary>The full report, for the worker page. Readiness goes by the verdict in the worker's state, not by this.</summary>
     public SessionAnswer ReportDiagnostic(DiagnosticReport report)
     {

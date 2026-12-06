@@ -42,6 +42,7 @@ public static class IlmarinenServerExtensions
         services.AddSingleton<LogSubscriptionService>();
         services.AddSingleton<LogStreamService>();
         services.AddSingleton<WorkspaceDeletionService>();
+        services.AddSingleton<DockerLeftoversService>();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IWakeSender, UdpWakeSender>();
         services.AddSingleton<WakeStatus>();

@@ -17,9 +17,11 @@ public class WorkerRegistrationService
     private readonly PriorityRepository _priorities;
     private readonly UIEventService _uiEvents;
     private readonly JobScheduler _scheduler;
+    private readonly DockerLeftoversService _dockerLeftovers;
 
-    public WorkerRegistrationService(IlmarinenDbContext db, ServerKeyService serverKey, WorkerRepository workers, PriorityRepository priorities, UIEventService uiEvents, JobScheduler scheduler)
+    public WorkerRegistrationService(IlmarinenDbContext db, ServerKeyService serverKey, WorkerRepository workers, PriorityRepository priorities, UIEventService uiEvents, JobScheduler scheduler, DockerLeftoversService dockerLeftovers)
     {
+        _dockerLeftovers = dockerLeftovers;
         _db = db;
         _serverKey = serverKey;
         _workers = workers;
@@ -91,6 +93,7 @@ public class WorkerRegistrationService
         _db.Workers.Remove(worker);
         await _db.SaveChangesAsync();
         await _workers.ForgetAsync(workerId);
+        _dockerLeftovers.Forget(workerId);
         await _scheduler.FailOrphanedAsync();
         _uiEvents.NotifyWorkersChanged();
     }

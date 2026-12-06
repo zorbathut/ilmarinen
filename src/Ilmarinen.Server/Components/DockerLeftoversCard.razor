@@ -1,0 +1,166 @@
+@using Ilmarinen.Protocol
+@using Ilmarinen.Protocol.Requests
+@using Ilmarinen.Server.Services
+@inject DockerLeftoversService Leftovers
+
+@* What the worker's Docker sweeps could prove neither dead nor alive. See CLAUDE.md "Docker cleanup". *@
+<div class="card" style="margin-top: 1rem;">
+    <h2 class="card-title">Docker leftovers</h2>
+    @if (supported == false)
+    {
+        <p style="color: var(--text-secondary);">This worker is too old to report Docker leftovers.</p>
+    }
+    else if (view == null)
+    {
+        <p style="color: var(--text-secondary);">Not reported yet.</p>
+    }
+    else
+    {
+        <p style="color: var(--text-secondary);">
+            Docker objects an earlier run made whose owner the worker can't prove dead or alive. Swept <TimeAgo When="view.SweptAt" />.
+            @if (view.SameDaemonWorkers.Count > 0)
+            {
+                <span> Other workers share this Docker daemon and list the same leftovers.</span>
+            }
+        </p>
+        @if (view.Leftovers.Count == 0)
+        {
+            <p style="color: var(--text-secondary);">None.</p>
+        }
+        else
+        {
+            <div style="margin-bottom: 0.5rem;">
+                <button class="btn btn-danger" disabled="@(deletingAllSince != null || !Connected || bulkCount == 0)" @onclick="DeleteAll"
+                        title="Leftovers younger than a day might be a run still going, so they're deleted one at a time.">
+                    Delete all older than a day (@bulkCount@(view.TotalCount > view.Leftovers.Count ? "+" : ""))
+                </button>
+                @if (view.TotalCount > view.Leftovers.Count)
+                {
+                    <span style="color: var(--text-secondary); margin-left: 0.5rem;">Showing the oldest @view.Leftovers.Count of @view.TotalCount.</span>
+                }
+            </div>
+            <DataTable Items="view.Leftovers" Columns="columns" StorageKey="worker-docker-leftovers" RowKey="row => (row.Kind, row.Id)" />
+        }
+        @if (message != null)
+        {
+            <p style="color: @(messageIsError ? "var(--error)" : "var(--text-secondary)");">@message</p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public Guid WorkerId { get; set; }
+
+    [Parameter, EditorRequired]
+    public bool Connected { get; set; }
+
+    private DockerLeftoversView? view;
+    private bool? supported;
+    private int bulkCount;
+    private readonly HashSet<(DockerLeftoverKind, string)> deleting = new();
+    // Set until a report swept after the request arrives: the worker answers a bulk delete with a fresh report, not per item.
+    private DateTimeOffset? deletingAllSince;
+    private string? message;
+    private bool messageIsError;
+    private IReadOnlyList<TableColumn<DockerLeftover>> columns = [];
+
+    protected override void OnInitialized()
+    {
+        columns =
+        [
+            new("kind", "Kind", row => @<text>@row.Kind</text>) { SortKey = row => row.Kind.ToString() },
+            new("name", "Name", row => @<code>@row.Name</code>) { SortKey = row => row.Name },
+            new("age", "Made", row => @<TimeAgo When="row.CreatedAt" />) { SortKey = row => row.CreatedAt, FirstDescending = true },
+            new("why", "Why it's here", row => @<text>@Why(row)</text>) { SortKey = row => row.Reason.ToString() },
+            new("detail", "Holds", row => @<text>@Holds(row)</text>),
+            new("delete", "Delete", DeleteCell),
+        ];
+    }
+
+    protected override void OnParametersSet()
+    {
+        view = Leftovers.ViewFor(WorkerId);
+        supported = Leftovers.Supported(WorkerId);
+        var cutoff = DateTimeOffset.UtcNow - DockerLeftoversService.BulkMinimumAge;
+        bulkCount = view?.Leftovers.Count(l => l.CreatedAt < cutoff && l.Reason != DockerLeftoverReason.NewerSchema) ?? 0;
+        if (deletingAllSince is { } since && view != null && view.SweptAt > since)
+        {
+            deletingAllSince = null;
+            message = null;
+        }
+    }
+
+    private static string Why(DockerLeftover row)
+    {
+        switch (row.Reason)
+        {
+            case DockerLeftoverReason.UnknownOwner:
+                return $"Made by process {row.Owner?.Pid} in a PID namespace the worker can't see into: may be an ilmarinen run still going";
+            case DockerLeftoverReason.Legacy:
+                return "Made by an older Ilmarinen, which didn't record enough to tell";
+            case DockerLeftoverReason.NewerSchema:
+                return "Made by a newer Ilmarinen than this worker";
+            default:
+                return row.Reason.ToString();
+        }
+    }
+
+    private static string Holds(DockerLeftover row)
+    {
+        if (row.MemberCount is { } members)
+        {
+            return members == 1 ? "1 container" : $"{members} containers";
+        }
+        return row.SizeBytes is { } size ? DisplayFormat.Size(size) : "";
+    }
+
+    private RenderFragment DeleteCell(DockerLeftover row)
+    {
+        return @<button class="btn btn-danger" disabled="@(!Connected || deletingAllSince != null || deleting.Contains((row.Kind, row.Id)))" @onclick="() => DeleteAsync(row)">Delete</button>;
+    }
+
+    private async Task DeleteAsync(DockerLeftover row)
+    {
+        deleting.Add((row.Kind, row.Id));
+        message = null;
+        try
+        {
+            var result = await Leftovers.RequestDeleteAsync(WorkerId, new DockerLeftoverRef { Kind = row.Kind, Id = row.Id });
+            switch (result.Status)
+            {
+                case DockerLeftoverDeleteStatus.Deleted:
+                case DockerLeftoverDeleteStatus.NotFound:
+                    message = null;
+                    break;
+                case DockerLeftoverDeleteStatus.StillAlive:
+                    (message, messageIsError) = ($"{row.Name} turned out to belong to something still running, so it was kept.", false);
+                    break;
+                case DockerLeftoverDeleteStatus.InUse:
+                    (message, messageIsError) = ($"{row.Name} is used by a container, so it was kept.", true);
+                    break;
+                default:
+                    (message, messageIsError) = ($"Couldn't delete {row.Name}: {result.Error ?? result.Status.ToString()}", true);
+                    break;
+            }
+        }
+        finally
+        {
+            deleting.Remove((row.Kind, row.Id));
+        }
+    }
+
+    private void DeleteAll()
+    {
+        message = null;
+        if (Leftovers.RequestDeleteAll(WorkerId))
+        {
+            deletingAllSince = DateTimeOffset.UtcNow;
+            (message, messageIsError) = ("Deleting; the list updates when the worker has finished.", false);
+        }
+        else
+        {
+            (message, messageIsError) = ("The worker isn't connected, or is too old to delete leftovers.", true);
+        }
+    }
+}

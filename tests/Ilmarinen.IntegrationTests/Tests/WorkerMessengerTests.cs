@@ -118,6 +118,16 @@ public class WorkerMessengerTests
             throw new NotSupportedException();
         }
 
+        public Task DeleteDockerLeftover(DockerLeftoverRef leftover)
+        {
+            throw new NotSupportedException();
+        }
+
+        public Task DeleteDockerLeftovers(DockerLeftoversBulkDelete request)
+        {
+            throw new NotSupportedException();
+        }
+
         public Task RunDiagnostic()
         {
             throw new NotSupportedException();

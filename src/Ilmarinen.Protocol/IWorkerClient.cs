@@ -9,6 +9,12 @@ public interface IWorkerClient
     Task AssignJob(JobAssignment assignment);
     Task CancelJob(string jobId);
     Task DeleteWorkspace(string workspaceName);
+
+    /// <summary>Sent only to workers at protocol v3 or later.</summary>
+    Task DeleteDockerLeftover(DockerLeftoverRef leftover);
+
+    /// <summary>Sent only to workers at protocol v3 or later.</summary>
+    Task DeleteDockerLeftovers(DockerLeftoversBulkDelete request);
     /// <summary>What an operator's button asks for: the worker shows a "running" placeholder while it works.</summary>
     Task RunDiagnostic();
 

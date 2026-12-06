@@ -23,4 +23,6 @@ public interface IWorkerHub
     SessionAnswer ReportDiagnostic(DiagnosticReport report);
     Task<SessionAnswer> ReportDiskSpace(DiskSpaceReport report);
     Task<SessionAnswer> ReportWorkspaceUsage(WorkspaceUsageReport report);
+    SessionAnswer ReportDockerLeftovers(DockerLeftoversReport report);
+    SessionAnswer DockerLeftoverDeleted(DockerLeftoverRef leftover, DockerLeftoverDeleteResult result);
 }

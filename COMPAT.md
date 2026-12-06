@@ -14,6 +14,10 @@ An entry names the code and says what it does for older workers:
 - `WorkerHub.ReportOutcome`: treats a missing `DiskUse` as unknown, for workers before v3. Test: `DiskUseTests.AnOutcomeWithoutDiskUse_IsStored`.
 ```
 
+## Until v3 (added 2026-12-05)
+
+- `DockerLeftoversService.FromProtocolVersion`: sends Docker leftover deletions only to workers at v3 or later, which handle `DeleteDockerLeftover`/`DeleteDockerLeftovers` (a v2 worker would log and drop them), and with it `DockerLeftoversService.Supported` and the card's "too old to report Docker leftovers" line. Test: `DockerLeftoversServiceTests.AWorkerBeforeV3_IsSentNoDeletion`.
+
 ## Until v2 (added 2026-11-23)
 
 - `WorkerReadiness.EffectiveHold`: keeps a worker's in-use hold even in `WorkerMode.EvenWhileInUse` when it speaks v1, which hands back any assignment while it is held (it doesn't know `JobAssignment.TakeWhileInUse`). Going with it:

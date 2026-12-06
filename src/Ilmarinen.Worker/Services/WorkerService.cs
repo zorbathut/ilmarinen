@@ -78,6 +78,15 @@ public class WorkerService : BackgroundService
     private volatile bool _updatePending;
     private int _handshakeFailures;
 
+    // Set once at startup, before any session can ask for a deletion.
+    private DockerSweeper? _dockerSweeper;
+
+    // The latest leftovers report, resent on every resume like the diagnostic.
+    private volatile DockerLeftoversReport? _lastLeftovers;
+
+    // Requests for a Docker sweep sooner than its interval, after a deletion; coalesced like usage requests.
+    private readonly Channel<bool> _dockerSweepRequests = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+
     // Requests for a background measurement of workspace disk usage. Capacity one and dropping extras, so requests made while one is pending coalesce into it.
     private readonly Channel<bool> _usageRequests = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
 
@@ -114,12 +123,15 @@ public class WorkerService : BackgroundService
         _config.HostWorkspacePath = hostPath;
         _config.WorkerContainerId = containerId;
 
+        _dockerSweeper = new DockerSweeper(await DetectDockerOwnerAsync(stoppingToken), _logger);
+
         // The first diagnostic needs no server: it runs while the worker connects, and Resume carries whatever it has reached.
         await TryStartDiagnosticAsync(unprompted: true, DiagnosticTrigger.Automatic);
 
         var diagnosticRetries = RetryUnhealthyDiagnosticAsync(stoppingToken);
         var usageMeasurements = MeasureWorkspaceUsageAsync(stoppingToken);
         var diskSpaceReports = ReportDiskSpaceAsync(stoppingToken);
+        var dockerSweeps = SweepDockerAsync(stoppingToken);
 
         HubSession? session = null;
         while (!stoppingToken.IsCancellationRequested)
@@ -176,6 +188,7 @@ public class WorkerService : BackgroundService
         await diagnosticRetries;
         await usageMeasurements;
         await diskSpaceReports;
+        await dockerSweeps;
 
         // The session outlives the stop signal so the jobs it just cancelled can still report how they ended.
         await DrainInFlightWorkAsync();
@@ -222,6 +235,8 @@ public class WorkerService : BackgroundService
             connection.On<JobAssignment>(nameof(IWorkerClient.AssignJob), assignment => Post(session, "AssignJob", () => OnJobAssignedAsync(session, assignment)));
             connection.On<string>(nameof(IWorkerClient.CancelJob), jobId => Post(session, "CancelJob", () => OnCancelJobAsync(session, jobId)));
             connection.On<string>(nameof(IWorkerClient.DeleteWorkspace), name => Post(session, "DeleteWorkspace", () => OnDeleteWorkspace(session, name)));
+            connection.On<DockerLeftoverRef>(nameof(IWorkerClient.DeleteDockerLeftover), leftover => Post(session, "DeleteDockerLeftover", () => OnDeleteDockerLeftover(leftover)));
+            connection.On<DockerLeftoversBulkDelete>(nameof(IWorkerClient.DeleteDockerLeftovers), request => Post(session, "DeleteDockerLeftovers", () => OnDeleteDockerLeftovers(request)));
             connection.On(nameof(IWorkerClient.RunDiagnostic), () => Post(session, "RunDiagnostic", () => OnDiagnosticRequestedAsync(session, DiagnosticTrigger.Operator)));
             connection.On(nameof(IWorkerClient.RecheckHost), () => Post(session, "RecheckHost", () => OnDiagnosticRequestedAsync(session, DiagnosticTrigger.Automatic)));
             connection.Closed += _ =>
@@ -386,6 +401,10 @@ public class WorkerService : BackgroundService
         }
 
         _usageRequests.Writer.TryWrite(true);
+        if (_lastLeftovers is { } leftovers)
+        {
+            Report(s => SendAsync(s, nameof(IWorkerHub.ReportDockerLeftovers), leftovers));
+        }
         return true;
     }
 
@@ -639,6 +658,49 @@ public class WorkerService : BackgroundService
             _usageRequests.Writer.TryWrite(true);
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Deletes in the background, since a network with members or a big image can take a while and the session's inbox must keep moving; the answer and a fresh report follow.</summary>
+    private Task OnDeleteDockerLeftover(DockerLeftoverRef leftover)
+    {
+        TrackInFlight(DeleteDockerLeftoverAsync(leftover));
+        return Task.CompletedTask;
+    }
+
+    private async Task DeleteDockerLeftoverAsync(DockerLeftoverRef leftover)
+    {
+        DockerLeftoverDeleteResult result;
+        try
+        {
+            result = await _dockerSweeper!.DeleteAsync(leftover, _stoppingToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Deleting Docker leftover {Kind} {Id} failed", leftover.Kind, leftover.Id);
+            result = new DockerLeftoverDeleteResult { Status = DockerLeftoverDeleteStatus.Failed, Error = ex.Message };
+        }
+        Report(s => SendAsync(s, nameof(IWorkerHub.DockerLeftoverDeleted), leftover, result));
+        _dockerSweepRequests.Writer.TryWrite(true);
+    }
+
+    private Task OnDeleteDockerLeftovers(DockerLeftoversBulkDelete request)
+    {
+        TrackInFlight(DeleteDockerLeftoversAsync(request));
+        return Task.CompletedTask;
+    }
+
+    private async Task DeleteDockerLeftoversAsync(DockerLeftoversBulkDelete request)
+    {
+        try
+        {
+            await _dockerSweeper!.DeleteAllAsync(request, _stoppingToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Deleting Docker leftovers failed");
+        }
+        // The fresh report is the answer: what's left is what couldn't go.
+        _dockerSweepRequests.Writer.TryWrite(true);
     }
 
     private async Task<bool> SendAsync(HubSession session, string method, object first, object second)
@@ -1137,6 +1199,58 @@ public class WorkerService : BackgroundService
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             _logger.LogDebug("Stopped reporting free disk space");
+        }
+    }
+
+    private async Task<ResourceOwner?> DetectDockerOwnerAsync(CancellationToken stoppingToken)
+    {
+        using var client = DockerClientFactory.Create();
+        var owner = await ResourceOwner.DetectAsync(client, stoppingToken);
+        _logger.LogInformation("Docker objects this worker makes are owned by process {Pid} in {PidNamespace}, container {ContainerId}", owner?.Pid, owner?.PidNamespace, owner?.ContainerId ?? "none");
+        return owner;
+    }
+
+    /// <summary>One sweep, reported. A failure (the daemon unreachable, say) is logged and waits for the next.</summary>
+    private async Task SweepDockerOnceAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            var report = await _dockerSweeper!.SweepAsync(stoppingToken);
+            _lastLeftovers = report;
+            Report(s => SendAsync(s, nameof(IWorkerHub.ReportDockerLeftovers), report));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Docker sweep failed");
+        }
+    }
+
+    /// <summary>Sweeps the Docker daemon at once, then every <see cref="WorkerConfig.DockerSweepInterval"/> and soon after a deletion. In the background, so a slow daemon never holds up connecting; concurrent with jobs, which is safe, since what a running job made is owned by this live process and what an earlier one left is dead whenever it goes.</summary>
+    private async Task SweepDockerAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await SweepDockerOnceAsync(stoppingToken);
+                using (var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+                {
+                    wait.CancelAfter(_config.DockerSweepInterval);
+                    try
+                    {
+                        await _dockerSweepRequests.Reader.ReadAsync(wait.Token);
+                    }
+                    catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        // The interval is up.
+                    }
+                }
+                stoppingToken.ThrowIfCancellationRequested();
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogDebug("Stopped sweeping Docker");
         }
     }
 

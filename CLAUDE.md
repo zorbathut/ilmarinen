@@ -370,7 +370,7 @@ The server accepts any worker whose protocol version lies from `WorkerProtocol.M
 
 ### Docker cleanup
 
-Everything Ilmarinen creates on a Docker daemon is removed by its creator when it finishes, and otherwise by a **reaper** (`DockerReaper`) once the creator is provably dead. `ilmarinen run` reaps at its start, and the integration tests once per run. Many processes share one daemon (CLI runs, workers on the host and in containers, a score of test sessions), so a reaper deletes only on proof and never guesses.
+Everything Ilmarinen creates on a Docker daemon is removed by its creator when it finishes, and otherwise by a **reaper** (`DockerReaper`) once the creator is provably dead. Workers reap in the background at startup and every 10 minutes, `ilmarinen run` at its start, and the integration tests once per run. Many processes share one daemon (CLI runs, workers on the host and in containers, a score of test sessions), so a reaper deletes only on proof and never guesses.
 
 - **Convention: anything made on the daemon is collectable.** It must sit on a run's network, be named by one (auto-tagged images are `ilmarinen-build:<network guid>-<guid>`), or carry `ResourceOwner.Labels()`. Nothing else is ever collected. Only networks and standalone containers (test fixtures' postgres) carry owner labels. The rest is owned through its network, because labels on images are inherited by everything built `FROM` them and merged into every container run from them.
 - **Owner labels** (`ilmarinen.owner.*`, schema `v=1`) name the process: PID namespace (with boot ID), PID and start time, and the container it runs in with that container's `StartedAt`. A PID is checkable only from its own namespace, but a container is checkable from anywhere on the daemon.
@@ -380,7 +380,9 @@ Everything Ilmarinen creates on a Docker daemon is removed by its creator when i
   - a container's network or an image's network no longer exists
 
   Anything else is Unknown, and is never deleted. There is no boot-ID proof (the daemon may run under another kernel) and no age-based proof. The legacy `ilmarinen.test.*`/`ilmarinen.diagnostic.*` labels, which older versions still write, are only ever evidence of life.
-- **Unknowns are reported, never deleted.** `DockerReaper.ReapAsync` lists them as leftovers.
+- **Unknowns are leftovers.** Workers report them (protocol v3) and the worker page lists them with a delete button. The server hides those another connected worker made, or made in the PID namespace of a connected worker on the same daemon, since that worker judges them itself.
+  - A single delete names a leftover the worker reported. The worker judges it again and deletes it only if it is still a leftover.
+  - "Delete all" lets the worker delete every leftover older than a day, including those beyond the report's cap. It spares what connected workers made and anything in a newer schema. A disconnected sibling's runs are protected only by the day.
 
 ### Worker Self-Update (launcher mode)
 

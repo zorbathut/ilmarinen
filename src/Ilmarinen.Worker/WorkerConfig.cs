@@ -55,6 +55,9 @@ public class WorkerConfig
 
     public const long DefaultMinFreeBytes = 5L * 1024 * 1024 * 1024;
 
+    /// <summary>How often the worker sweeps its Docker daemon for what dead runs left. See CLAUDE.md "Docker cleanup".</summary>
+    public TimeSpan DockerSweepInterval { get; init; } = TimeSpan.FromMinutes(10);
+
     /// <summary>How often free disk space is reported while nothing else would report it.</summary>
     public TimeSpan DiskSpaceInterval { get; init; } = TimeSpan.FromSeconds(30);
 

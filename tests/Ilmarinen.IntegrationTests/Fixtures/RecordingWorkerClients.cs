@@ -84,6 +84,18 @@ public sealed class RecordingWorkerClient : IWorkerClient
         return _inner.DeleteWorkspace(workspaceName);
     }
 
+    public Task DeleteDockerLeftover(DockerLeftoverRef leftover)
+    {
+        Messages.Add($"DeleteDockerLeftover {leftover.Kind} {leftover.Id}");
+        return _inner.DeleteDockerLeftover(leftover);
+    }
+
+    public Task DeleteDockerLeftovers(DockerLeftoversBulkDelete request)
+    {
+        Messages.Add($"DeleteDockerLeftovers {request.CreatedBefore:O}");
+        return _inner.DeleteDockerLeftovers(request);
+    }
+
     public Task RunDiagnostic()
     {
         Messages.Add("RunDiagnostic");
