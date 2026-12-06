@@ -16,6 +16,8 @@
 @inject NavigationManager Navigation
 @inject WorkerBundleService BundleService
 @inject WorkerWaker Waker
+@inject BrowserTimeZone BrowserZone
+@inject TimeProvider Time
 
 <h1 class="page-title">Worker @(worker?.Name ?? Id)</h1>
 
@@ -63,6 +65,35 @@
                 @if (priorityError != null)
                 {
                     <span style="margin-left: 1rem; color: var(--error);">@priorityError</span>
+                }
+            </span>
+
+            <span class="detail-label">Schedule</span>
+            <span class="detail-value">
+                <input type="text" @bind="scheduleInput" @bind:event="oninput" placeholder="Mo-Fr 00:00-08:00,18:00-24:00; Sa,Su" style="width: 22rem;"
+                       title="When this worker may be sent new jobs, in OSM opening_hours form: rules separated by ';', each weekdays (Mo-Fr, Sa,Su) and HH:MM-HH:MM spans or 'off'. Empty for any time." />
+                <input type="text" @bind="zoneInput" @bind:event="oninput" list="schedule-zones" placeholder="Europe/Helsinki" style="width: 12rem; margin-left: 0.5rem;"
+                       title="The IANA time zone the schedule's times are in" />
+                <datalist id="schedule-zones">
+                    @foreach (var zone in ZoneIds)
+                    {
+                        <option value="@zone"></option>
+                    }
+                </datalist>
+                <button class="btn" style="margin-left: 0.5rem;" disabled="@savingSchedule" @onclick="SaveSchedule">Save</button>
+                @if (scheduleMessage != null)
+                {
+                    <span style="margin-left: 1rem; color: @(scheduleMessageIsError ? "var(--error)" : "var(--text-secondary)");">@scheduleMessage</span>
+                }
+                @if (worker.ScheduleError != null)
+                {
+                    <div style="color: var(--error);">The saved schedule can't be read, so this worker takes no new jobs until it is saved again: @worker.ScheduleError</div>
+                }
+                @{ var preview = SchedulePreview(); }
+                <div style="color: @(preview.IsError ? "var(--error)" : "var(--text-secondary)");">@preview.Text</div>
+                @foreach (var warning in preview.Warnings)
+                {
+                    <div style="color: var(--warning);">@warning</div>
                 }
             </span>
 
@@ -262,6 +293,13 @@ else
     private string? macInput;
     private bool macLoaded;
     private bool savingMac;
+    private string? scheduleInput;
+    private string? zoneInput;
+    private bool scheduleLoaded;
+    private bool savingSchedule;
+    private string? scheduleMessage;
+    private bool scheduleMessageIsError;
+    private static readonly IReadOnlyList<string> ZoneIds = WorkerSchedule.ZoneIds();
     private bool waking;
     private string? wakeMessage;
     private bool wakeMessageIsError;
@@ -403,6 +441,80 @@ else
         }
     }
 
+    private sealed record Preview(string Text, bool IsError, IReadOnlyList<string> Warnings);
+
+    // What the schedule being edited says, as it is typed: when it next opens or closes, in its own zone, or why it won't parse.
+    private Preview SchedulePreview()
+    {
+        if (string.IsNullOrWhiteSpace(scheduleInput))
+        {
+            return new Preview("No schedule: the worker may be sent jobs at any time.", false, []);
+        }
+
+        WorkerSchedule schedule;
+        try
+        {
+            schedule = WorkerSchedule.Parse(scheduleInput, zoneInput ?? "");
+        }
+        catch (InvalidSubmissionException ex)
+        {
+            return new Preview(ex.Message, true, []);
+        }
+
+        var now = Time.GetUtcNow();
+        string When(DateTimeOffset at)
+        {
+            return $"{TimeZoneInfo.ConvertTime(at, schedule.Zone):ddd HH:mm} ({schedule.Zone.Id})";
+        }
+
+        var text = !schedule.EverOpen ? "Never open: the worker will be sent no new jobs."
+            : schedule.NextChange(now) is not { } change ? "Always open."
+            : schedule.IsOpen(now) ? $"Open now; closes {When(change)}."
+            : $"Closed now; opens {When(change)}.";
+        return new Preview(text, false, schedule.Warnings);
+    }
+
+    private async Task SaveSchedule()
+    {
+        if (worker == null)
+        {
+            return;
+        }
+
+        var workerId = worker.Id;
+        savingSchedule = true;
+        try
+        {
+            var saved = await Scheduler.SetWorkerScheduleAsync(workerId, scheduleInput, zoneInput);
+            (scheduleMessage, scheduleMessageIsError) = saved ? (string.IsNullOrWhiteSpace(scheduleInput) ? "Cleared." : "Saved.", false) : ("Worker not found.", true);
+            scheduleInput = scheduleInput?.Trim();
+            await RefreshAsync(workerId);
+        }
+        catch (InvalidSubmissionException ex)
+        {
+            (scheduleMessage, scheduleMessageIsError) = (ex.Message, true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Setting worker {WorkerId}'s schedule failed", workerId);
+            (scheduleMessage, scheduleMessageIsError) = ($"Failed to save the schedule: {ex.Message}", true);
+        }
+        finally
+        {
+            savingSchedule = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // A worker with no schedule yet starts from the viewer's zone; a stored one keeps its own. Checked after asking the browser, since the worker may have loaded, stored zone and all, while the answer was on its way; one that loads later keeps its stored zone over this.
+        if (firstRender && await BrowserZone.GetAsync() is { HasIanaId: true } zone && string.IsNullOrEmpty(zoneInput))
+        {
+            zoneInput = zone.Id;
+            StateHasChanged();
+        }
+    }
+
     private async Task WakeNow()
     {
         if (worker == null)
@@ -487,6 +599,12 @@ else
         {
             macInput = worker.WakeMacAddress;
             macLoaded = true;
+        }
+        if (worker != null && !scheduleLoaded)
+        {
+            scheduleInput = worker.Schedule;
+            zoneInput = worker.ScheduleTimeZone ?? zoneInput;
+            scheduleLoaded = true;
         }
     }
 

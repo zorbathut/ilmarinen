@@ -28,6 +28,10 @@ public class Worker
     // What the operator has set this worker to do about new jobs.
     public WorkerMode Mode { get; set; }
 
+    // When the worker may be handed new jobs, as an operator wrote it, in the wall time of ScheduleTimeZone, an IANA zone; both null for no schedule, both set otherwise. The text's grammar may only grow: see CLAUDE.md "Worker schedules".
+    public string? Schedule { get; set; }
+    public string? ScheduleTimeZone { get; set; }
+
     // The MAC address of the worker's host, in aa:bb:cc:dd:ee:ff form, for waking it with a wake-on-LAN packet; null if it can't be woken. Entered by an operator: a worker in a container can't see its host's network card.
     public string? WakeMacAddress { get; set; }
 }

@@ -3,7 +3,7 @@ using System.Collections.Generic;
 namespace Ilmarinen.Protocol.Responses;
 
 /// <summary>
-/// Server → Client: Queued jobs no available worker can take, via HTTP GET /api/jobs/unsatisfiable: for want of priority (<see cref="Jobs"/>), or of disk space (<see cref="NoRoomJobs"/>). A worker is available if it is connected, not paused by an operator, not holding back (someone is using its machine, say), and either ready for work or running a job; or if it is asleep and can still be woken (it has a wake address, isn't paused, and its last wake didn't fail); these jobs need a higher priority than every available worker has, so they wait until a suitable worker becomes available.
+/// Server → Client: Queued jobs no available worker can take, via HTTP GET /api/jobs/unsatisfiable: for want of priority (<see cref="Jobs"/>), or of disk space (<see cref="NoRoomJobs"/>). A worker is available if it is connected, not paused by an operator, not holding back (someone is using its machine, say), and either ready for work or running a job; or if it is asleep and can still be woken (it has a wake address, isn't paused, and its last wake didn't fail); or if all that holds it back is a closed schedule that will open, its jobs waiting for it rather than stuck. These jobs need a higher priority than every available worker has, so they wait until a suitable worker becomes available.
 /// </summary>
 public record UnsatisfiableJobsReport
 {
@@ -20,7 +20,7 @@ public record UnsatisfiableJobsReport
     public required IReadOnlyList<NoRoomJob> NoRoomJobs { get; init; }
 
     /// <summary>
-    /// Connected workers an operator has paused that, unpaused, would be available and could take at least one of these jobs. Empty when there are none.
+    /// Connected workers an operator has paused that, unpaused, would be available (or waiting only for their schedule to open) and could take at least one of these jobs. Empty when there are none.
     /// </summary>
     public required IReadOnlyList<string> PausedWorkers { get; init; }
 

@@ -151,7 +151,7 @@ public class TrayState
             return $"{reading.Name}: the server has no worker of that name";
         }
         var status = reading.Status!;
-        var paused = status.Mode == WorkerMode.Paused ? ", paused" : "";
+        var paused = status.Mode == WorkerMode.Paused ? ", paused" : status.OffSchedule ? ", off schedule" : "";
         if (!status.IsConnected)
         {
             return $"{reading.Name}: not connected{paused}";
@@ -180,7 +180,7 @@ public class TrayState
         {
             return TrayIconState.Problem;
         }
-        if (readings.Any(r => r.Status!.Mode == WorkerMode.Paused || r.Status.EffectiveHold != null))
+        if (readings.Any(r => r.Status!.Mode == WorkerMode.Paused || r.Status.OffSchedule || r.Status.EffectiveHold != null))
         {
             return TrayIconState.Held;
         }

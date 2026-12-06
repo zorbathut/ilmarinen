@@ -294,7 +294,27 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Queued jobs no available worker can take, with the highest priority on offer. A sleeping worker that can still be woken counts as available here, and only here (the queue forecast assumes no wake delay): its jobs aren't stuck until waking it has failed. Taken without _assignLock: it is a read-only snapshot, and a momentary disagreement with an in-flight dispatch clears on the next read. That includes the priorities being reordered or deleted between the reads here: ranks are compared as each read found them.
+    /// Sets when a worker may be handed new jobs (<see cref="WorkerSchedule"/>), in the IANA zone given, or clears its schedule when <paramref name="schedule"/> is empty. Refuses a schedule or zone that doesn't parse with an <see cref="InvalidSubmissionException"/>, storing nothing. Written under the dispatch lock, as a mode is, so no dispatch can still be acting on the old schedule once this returns; then dispatches, since the worker may now be ready for a job that is waiting. Returns false if the worker doesn't exist.
+    /// </summary>
+    public async Task<bool> SetWorkerScheduleAsync(Guid workerId, string? schedule, string? timeZoneId)
+    {
+        var parsed = string.IsNullOrWhiteSpace(schedule) ? null : WorkerSchedule.Parse(schedule, timeZoneId ?? "");
+
+        using var scope = _scopeFactory.CreateScope();
+        var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
+        var updated = await UnderDispatchLockAsync(() => workers.SetScheduleAsync(workerId, parsed));
+        if (!updated)
+        {
+            return false;
+        }
+
+        _uiEvents.NotifyWorkersChanged();
+        await DispatchAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// Queued jobs no available worker can take, with the highest priority on offer. A sleeping worker that can still be woken counts as available here, and only here (the queue forecast assumes no wake delay): its jobs aren't stuck until waking it has failed. So does a worker held back only by a closed schedule that will open, asleep or not: its jobs are waiting for the schedule, not stuck. Taken without _assignLock: it is a read-only snapshot, and a momentary disagreement with an in-flight dispatch clears on the next read. That includes the priorities being reordered or deleted between the reads here: ranks are compared as each read found them.
     /// </summary>
     public async Task<UnsatisfiableJobsReport> GetUnsatisfiableJobsAsync()
     {
@@ -304,8 +324,11 @@ public class JobScheduler
         var priorities = scope.ServiceProvider.GetRequiredService<PriorityRepository>();
 
         var availability = await workers.GetAvailabilityAsync();
-        var (wakeable, failedToWake) = await _waker.GetSleepersAsync();
-        var onOffer = availability.Available.Select(w => (Id: w.WorkerId, w.Rank)).Concat(wakeable.Select(w => (w.Id, w.Rank))).ToList();
+        var sleepers = await _waker.GetSleepersAsync();
+        var onOffer = availability.Available.Select(w => (Id: w.WorkerId, w.Rank))
+            .Concat(availability.WaitingForSchedule.Select(w => (Id: w.WorkerId, w.Rank)))
+            .Concat(sleepers.Wakeable.Concat(sleepers.WakeableOnceOpen).Select(w => (w.Id, w.Rank)))
+            .ToList();
         int? highestAvailableRank = onOffer.Count == 0 ? null : onOffer.Max(w => w.Rank);
         var stuck = await jobs.GetUnsatisfiableJobsAsync(highestAvailableRank);
         var noRoom = await GetNoRoomJobsAsync(jobs, workers, onOffer, stuck.Select(j => j.Id).ToHashSet());
@@ -325,7 +348,7 @@ public class JobScheduler
             NoRoomJobs = noRoom,
             PausedWorkers = availability.PausedButOtherwiseAvailable.Where(w => CouldTakeOne(w.Rank)).Select(w => w.Name).ToList(),
             InUseWorkers = availability.InUseButOtherwiseAvailable.Where(w => CouldTakeOne(w.Rank)).Select(w => w.Name).ToList(),
-            UnreachableWorkers = failedToWake.Where(w => CouldTakeOne(w.Rank)).Select(w => w.Name).ToList()
+            UnreachableWorkers = sleepers.Failed.Where(w => CouldTakeOne(w.Rank)).Select(w => w.Name).ToList()
         };
     }
 
@@ -338,7 +361,7 @@ public class JobScheduler
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
         var ready = (await workers.GetReadyWorkersByPriorityAsync()).Select(w => (w.WorkerId, w.Rank));
-        var (wakeable, _) = await _waker.GetSleepersAsync();
+        var wakeable = (await _waker.GetSleepersAsync()).Wakeable;
         var shown = views.ToDictionary(v => v.Id);
         var onOffer = ready.Concat(wakeable.Select(w => (WorkerId: w.Id, w.Rank))).Where(w => shown.ContainsKey(w.WorkerId)).ToList();
         if (onOffer.Count == 0)
@@ -397,7 +420,6 @@ public class JobScheduler
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
         var availability = await workers.GetAvailabilityAsync();
-        var available = availability.Available;
         var unfinished = await jobs.GetUnfinishedJobsAsync();
         var now = DateTime.UtcNow;
 
@@ -411,7 +433,7 @@ public class JobScheduler
             .ToList();
         var estimates = await jobs.GetScriptEstimatesAsync(unfinished.Select(j => (j.RepoUrl, j.ScriptPath)));
 
-        return QueueForecast.Estimate(available, availability.Connected, running, queued, estimates);
+        return QueueForecast.Estimate(availability.Available, availability.WaitingForSchedule, availability.Connected, running, queued, estimates);
     }
 
     /// <summary>

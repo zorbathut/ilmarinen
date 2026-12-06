@@ -22,9 +22,10 @@ public class WakePlanTests
         return new WakeJob(Guid.NewGuid(), min, Now - (waited ?? TimeSpan.FromMinutes(1)), noRoomOn.ToHashSet());
     }
 
-    private static WakeWorker Sleeper(string name, int priority = StandardRank.Medium, string? mac = "aa:bb:cc:dd:ee:ff", bool paused = false, TimeSpan? asleepFor = null, bool hasRunningJob = false)
+    private static WakeWorker Sleeper(string name, int priority = StandardRank.Medium, string? mac = "aa:bb:cc:dd:ee:ff", bool paused = false, TimeSpan? asleepFor = null, bool hasRunningJob = false, bool offSchedule = false)
     {
-        return new WakeWorker(Guid.NewGuid(), name, priority, new OperatorGate(paused), mac, Now - (asleepFor ?? TimeSpan.FromHours(1)), Connected: false, Ready: false, HasRunningJob: hasRunningJob);
+        var gate = new OperatorGate(paused, offSchedule, WillOpen: true);
+        return new WakeWorker(Guid.NewGuid(), name, priority, gate, mac, Now - (asleepFor ?? TimeSpan.FromHours(1)), Connected: false, Ready: false, HasRunningJob: hasRunningJob);
     }
 
     private static WakeWorker Back(WakeWorker worker, bool ready = true, bool hasRunningJob = false)
@@ -94,6 +95,7 @@ public class WakePlanTests
             Sleeper("low", StandardRank.Low),
             Sleeper("no-address", StandardRank.High, mac: null),
             Sleeper("paused", StandardRank.High, paused: true),
+            Sleeper("off-schedule", StandardRank.High, offSchedule: true),
             Sleeper("just-gone", StandardRank.High, asleepFor: TimeSpan.FromSeconds(30))]);
 
         Assert.That(round.Send, Is.Empty);

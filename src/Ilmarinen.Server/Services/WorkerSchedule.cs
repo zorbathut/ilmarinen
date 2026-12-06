@@ -9,7 +9,7 @@ namespace Ilmarinen.Server.Services;
 /// <summary>
 /// When a worker may be handed new jobs, as its operator wrote it: a subset of OSM opening_hours (weekdays, HH:MM-HH:MM spans, off, and the ";" and ", " rule separators), with that format's own semantics, evaluated in the wall time of an IANA zone. A later ";" rule replaces earlier ones for the days it names, overnight hours carried into them from the day before included; a ", " rule adds to them; off closes the days it names; a span whose end is before its start runs past midnight into the next day. Spans are half-open, to the minute.
 ///
-/// The accepted grammar only grows: whatever was ever accepted must keep parsing with the same meaning, since schedules are stored as text. Anything outside it is refused with a message naming what to change.
+/// The accepted grammar only grows: whatever was ever accepted must keep parsing with the same meaning, since schedules are stored as text. Anything outside it is refused with a message naming what to change. See CLAUDE.md "Worker schedules".
 /// </summary>
 public sealed class WorkerSchedule
 {

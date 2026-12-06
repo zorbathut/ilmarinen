@@ -385,6 +385,21 @@ Everything Ilmarinen creates on a Docker daemon is removed by its creator when i
   - "Delete all" lets the worker delete every leftover older than a day, including those beyond the report's cap. It spares what connected workers made and anything in a newer schema. A disconnected sibling's runs are protected only by the day.
 - **Workers also prune dangling images** that they have seen dangling for a day (`DanglingImagePruner`; `ILMARINEN_PRUNE_DANGLING_IMAGES=false` turns it off). The BuildKit cache is left to BuildKit.
 
+### Worker schedules
+
+An operator can give a worker a weekly schedule on its page. Outside the schedule the server sends the worker no new jobs, as if it were paused, and what it is running carries on. It is all server-side: the worker never learns of it.
+
+- **Format.** The format is a subset of OSM `opening_hours`, with that format's own semantics, evaluated in the wall time of a stored IANA zone (`WorkerSchedule`). The schedule is stored as text (`Workers.Schedule`, `ScheduleTimeZone`), so **the accepted grammar only grows**:
+  - Anything once accepted must keep parsing, with the same meaning.
+  - Anything outside it is refused at save.
+  - Before widening it, check what `opening_hours.js` (the reference implementation) does with the new form.
+  - The semantics are easy to get wrong. A later `;` rule replaces earlier ones for the days it names, including the overnight hours carried into those days, while a `, ` rule adds. The editor warns when a `;` cuts overnight hours.
+- **One gate.** A pause and a closed schedule are one `OperatorGate`, derived in `OperatorGates.Of` from a worker's `OperatorSettings` (its stored mode and schedule, read together) and the clock at one instant. Readiness, availability, waking and the views all read that gate, never `Mode == Paused` on its own.
+- **A schedule is not a `WorkerMode`.** Modes are mutually exclusive, and a schedule combines with any of them.
+- **Waiting, not stuck.** A worker held back only by a schedule that will open counts as on offer in the stuck report (`OperatorGate.OnlyWaitingForSchedule`), as a wakeable sleeper does. So the Discord bot raises no wedge alert for jobs waiting for a window. The queue forecast starts such a worker at its opening.
+- **When the window opens.** `WorkerScheduleService` ticks on each whole minute and dispatches when it finds a window opened, because a window opening sends no message. It dispatches only then, so it can't hide a missing event dispatch elsewhere. Waking reads the gate each round, so it wakes a sleeper whose window has opened.
+- **An unreadable stored schedule** (its zone gone from tzdata) counts as closed for good, and is logged once.
+
 ### Worker Self-Update (launcher mode)
 
 The server can serve a zipped worker publish output (baked into its image; `ServerConfig.WorkerBundlePath`) at `GET /hub/workers/bundle/manifest` and `/download` on the worker port. The manifest is a frozen JSON contract carrying the bundle's SHA-256 and an ECDSA signature that the launcher verifies with the server public key inside `ILMARINEN_WORKER_KEY`. Workers launched by `Ilmarinen.WorkerLauncher` (env `ILMARINEN_BUNDLE_HASH`) report their bundle hash at auth and drain when it is stale — once idle with every outcome acknowledged — exiting with `WorkerExitCodes.UpdateRequired` so the launcher relaunches them from the current bundle. Classic workers (no bundle hash) are unaffected; the mode is opt-in per host.

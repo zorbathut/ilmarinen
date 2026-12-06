@@ -474,6 +474,12 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<DateTime>("RegisteredAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Schedule")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ScheduleTimeZone")
+                        .HasColumnType("text");
+
                     b.Property<string>("WakeMacAddress")
                         .HasColumnType("text");
 

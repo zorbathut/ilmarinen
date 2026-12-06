@@ -26,6 +26,7 @@ public static class IlmarinenServerExtensions
         services.AddScoped<JobLogRepository>();
         services.AddScoped<JobMetricsRepository>();
         services.AddSingleton<WorkerSessions>();
+        services.AddSingleton<OperatorGates>();
         services.AddSingleton<WorkerRepository>();
         services.AddScoped<ArtifactRepository>();
         services.AddScoped<PipelineRepository>();
@@ -51,6 +52,8 @@ public static class IlmarinenServerExtensions
         services.AddHostedService<PipelineSchedulerService>();
         services.AddHostedService<NotificationCleanupService>();
         services.AddHostedService<WorkerWakeService>();
+        services.AddSingleton<WorkerScheduleService>();
+        services.AddHostedService(sp => sp.GetRequiredService<WorkerScheduleService>());
 
         return services;
     }

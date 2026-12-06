@@ -25,6 +25,7 @@ public class TrayStateTests
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = false }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, Mode = WorkerMode.Paused }),
+            Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, OffSchedule = true }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.InUse }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.Sleeping }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.ShuttingDown }),
@@ -49,6 +50,7 @@ public class TrayStateTests
         Assert.That(MenuOf(running, away, paused, idle).Icon, Is.EqualTo(TrayIconState.Running));
         Assert.That(MenuOf(away, paused, idle).Icon, Is.EqualTo(TrayIconState.Problem));
         Assert.That(MenuOf(paused, idle).Icon, Is.EqualTo(TrayIconState.Held));
+        Assert.That(MenuOf(Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "e", IsConnected = true, OffSchedule = true }), idle).Icon, Is.EqualTo(TrayIconState.Held), "off schedule");
         Assert.That(MenuOf(idle).Icon, Is.EqualTo(TrayIconState.Idle));
     }
 

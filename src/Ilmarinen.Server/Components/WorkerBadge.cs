@@ -19,7 +19,7 @@ public static class WorkerBadge
         {
             return "unhealthy";
         }
-        if (w.IsPaused)
+        if (w.IsPaused || w.OffSchedule)
         {
             return "paused";
         }
@@ -40,8 +40,8 @@ public static class WorkerBadge
 
     public static string GetStatusLabel(WorkerView w)
     {
-        // The pause rides along on whatever else the worker is, since it is the one thing about it the operator set and can undo. An idle paused worker reads "Paused" even if something else is also holding it back: the pause is the blocker the operator can see and clear, and the label after unpausing shows any other.
-        var paused = w.IsPaused ? ", paused" : "";
+        // The pause rides along on whatever else the worker is, since it is the one thing about it the operator set and can undo. An idle paused worker reads "Paused" even if something else is also holding it back: the pause is the blocker the operator can see and clear, and the label after unpausing shows any other. A closed schedule rides along the same way, after the pause, which outranks it because it holds the worker even when the schedule opens.
+        var paused = w.IsPaused ? ", paused" : w.OffSchedule ? ", off schedule" : "";
         if (!w.IsConnected)
         {
             var asleep = w.IsWaking ? "Waking…" : w.WakeFailedAt is { } at ? $"Offline, didn't wake at {at.UtcDateTime:HH:mm}" : "Offline";
@@ -61,6 +61,7 @@ public static class WorkerBadge
         var label = w.IsReady ? (w.NoRoom != null ? Blocked : "Ready")
             : busy ? $"Busy{paused}{(hold != null ? $", {hold.ToLowerInvariant()}" : "")}"
             : w.IsPaused ? "Paused"
+            : w.OffSchedule ? "Off schedule"
             : hold ?? "Not ready";
         if (w.HoldWaived)
         {

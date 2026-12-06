@@ -72,7 +72,7 @@ public static class WorkerReadiness
     }
 
     /// <param name="hold">The hold to judge it by: normally the one in its state, but the stuck report asks whether it would be ready without it.</param>
-    /// <param name="heldByOperator">Its operator's settings hold it back (<see cref="OperatorGate.HoldsBack"/>).</param>
+    /// <param name="heldByOperator">Its operator's settings hold it back: paused, or its schedule closed (<see cref="OperatorGate.HoldsBack"/>).</param>
     public static bool IsReady(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool heldByOperator, bool hasRunningJob, string? serverBundleHash)
     {
         return session.State is { Activity: WorkerActivity.Idle }

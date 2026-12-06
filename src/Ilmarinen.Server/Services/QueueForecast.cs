@@ -14,18 +14,18 @@ public record QueueEstimate
     public required int QueuedJobs { get; init; }
     public required int ConnectedWorkers { get; init; }
 
-    /// <summary>Connected, not paused, and either ready or running a job — the workers the queue can go to (as UnsatisfiableJobsReport defines them).</summary>
+    /// <summary>Connected, not paused or off schedule, and either ready or running a job — the workers the queue can go to now (as UnsatisfiableJobsReport defines them). The forecast also counts on workers waiting only for their schedule to open, from when it does.</summary>
     public required int AvailableWorkers { get; init; }
 
     /// <summary>
-    /// Seconds until everything running or queued now has finished, if the available workers take the queue as dispatch would. Optimistic: jobs with no history (<see cref="UnestimatedJobs"/>) count as no time, a worker is assumed free the moment its job ends, and <see cref="UnsatisfiableJobs"/> are left out. 0 when there is nothing to do.
+    /// Seconds until everything running or queued now has finished, if the available workers take the queue as dispatch would. Optimistic: jobs with no history (<see cref="UnestimatedJobs"/>) count as no time, a worker is assumed free the moment its job ends, a schedule is assumed to stay open once it opens, and <see cref="UnsatisfiableJobs"/> are left out. 0 when there is nothing to do.
     /// </summary>
     public required long EstimatedDrainSeconds { get; init; }
 
     /// <summary>Running or queued jobs with no estimate: neither the worker that runs them nor any other has succeeded at the script often enough to say how long it takes.</summary>
     public required int UnestimatedJobs { get; init; }
 
-    /// <summary>Queued jobs no available worker's priority qualifies for; they wait for one, and the drain estimate leaves them out.</summary>
+    /// <summary>Queued jobs no available worker's priority qualifies for, nor any waiting for its schedule; they wait for one, and the drain estimate leaves them out.</summary>
     public required int UnsatisfiableJobs { get; init; }
 }
 
@@ -40,9 +40,11 @@ public static class QueueForecast
     /// <summary>A Queued job, listed in dispatch order (JobRepository.GetUnfinishedJobsAsync), with the rank of its minimum worker priority; null for no minimum.</summary>
     public sealed record QueuedJob(int? MinWorkerRank, string RepoUrl, string ScriptPath);
 
+    /// <param name="waiting">Workers held back only by a closed schedule; each is free to take work from when it opens.</param>
     /// <param name="estimates">A job's duration is its worker's own estimate for the script, else the estimate across all workers, else unknown (JobRepository.GetScriptEstimatesAsync).</param>
     public static QueueEstimate Estimate(
         IReadOnlyList<AvailableWorker> available,
+        IReadOnlyList<WaitingWorker> waiting,
         int connectedWorkers,
         IReadOnlyList<RunningJob> running,
         IReadOnlyList<QueuedJob> queued,
@@ -51,6 +53,11 @@ public static class QueueForecast
         var unestimated = 0;
         var drain = TimeSpan.Zero;
         var freeAt = available.ToDictionary(w => w.WorkerId, _ => TimeSpan.Zero);
+        foreach (var w in waiting)
+        {
+            freeAt[w.WorkerId] = Max(w.OpensIn, TimeSpan.Zero);
+        }
+        var ranks = available.Select(w => (w.WorkerId, w.Rank)).Concat(waiting.Select(w => (w.WorkerId, w.Rank))).ToList();
 
         TimeSpan DurationOf(Guid? workerId, string repoUrl, string scriptPath)
         {
@@ -79,13 +86,13 @@ public static class QueueForecast
         }
 
         // The same rule as JobRepository.GetUnsatisfiableJobsAsync, over the same workers, so the two agree.
-        var highest = available.Count > 0 ? available.Max(w => w.Rank) : (int?)null;
+        var highest = ranks.Count > 0 ? ranks.Max(w => w.Rank) : (int?)null;
         var queue = queued.Where(j => highest is { } rank && DispatchPlan.Qualifies(rank, j.MinWorkerRank)).ToList();
         var unsatisfiable = queued.Count - queue.Count;
 
         // Each round hands every worker free at that moment a job, or drops one that qualifies for nothing left (the queue only shrinks, so it never will), so it ends; a job some worker qualifies for always has that worker still in the running.
         // Disk is left out: a job waiting for room is forecast as if it had it, and which worker of a priority takes a job hardly changes how long the queue takes.
-        var active = available.Select(w => new DispatchWorker(w.Rank, new WorkerDisk(w.WorkerId, null, new Dictionary<string, long?>()))).ToList();
+        var active = ranks.Select(w => new DispatchWorker(w.Rank, new WorkerDisk(w.WorkerId, null, new Dictionary<string, long?>()))).ToList();
         while (queue.Count > 0 && active.Count > 0)
         {
             var now = active.Min(w => freeAt[w.WorkerId]);

@@ -14,7 +14,7 @@ public sealed record WakeJob(Guid Id, int? MinWorkerRank, DateTimeOffset QueuedS
     }
 }
 
-/// <summary>A registered worker, as waking sees it, with the rank of its priority and what its operator's settings say. <see cref="HasRunningJob"/>: the server has a job Running for it, which for a woken worker means it is back and has taken one.</summary>
+/// <summary>A registered worker, as waking sees it, with the rank of its priority and what its operator's settings say now. <see cref="HasRunningJob"/>: the server has a job Running for it, which for a woken worker means it is back and has taken one.</summary>
 public sealed record WakeWorker(Guid Id, string Name, int Rank, OperatorGate Gate, string? Mac, DateTimeOffset LastSeen, bool Connected, bool Ready, bool HasRunningJob);
 
 /// <summary>A wake in progress: the worker's host was sent a packet and hasn't yet come back ready.</summary>
@@ -120,7 +120,7 @@ public static class WakePlan
         return new WakeRound(new WakeState(attempts.ToImmutable(), failed.ToImmutable()), send, waitingFor, ended);
     }
 
-    /// <summary>Whether a sleeping worker may count on being woken: it has an address, isn't paused, and its last wake didn't fail.</summary>
+    /// <summary>Whether a sleeping worker may count on being woken: it has an address, isn't paused or off schedule, and its last wake didn't fail.</summary>
     public static bool IsWakeable(WakeWorker worker, WakeState state)
     {
         return !worker.Connected && worker.Mac != null && !worker.Gate.HoldsBack && !state.FailedAt.ContainsKey(worker.Id);

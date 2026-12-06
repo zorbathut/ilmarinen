@@ -169,18 +169,19 @@ public sealed class WorkerWaker
         return WakeRequestResult.Sent;
     }
 
-    /// <summary>For the stuck report: the sleepers that can still be counted on to wake, and those whose last wake failed. Empty while waking is off.</summary>
-    public async Task<(IReadOnlyList<WakeWorker> Wakeable, IReadOnlyList<WakeWorker> Failed)> GetSleepersAsync()
+    /// <summary>For the stuck report: the sleepers that can still be counted on to wake; those that will be, once their closed schedule opens; and those whose last wake failed. Empty while waking is off.</summary>
+    public async Task<Sleepers> GetSleepersAsync()
     {
         if (!_sender.Enabled)
         {
-            return ([], []);
+            return new Sleepers([], [], []);
         }
 
         var state = _status.State;
         var sleepers = (await _workers.GetWakeWorkersAsync()).Where(w => !w.Connected).ToList();
-        return (
+        return new Sleepers(
             sleepers.Where(w => WakePlan.IsWakeable(w, state)).ToList(),
+            sleepers.Where(w => w.Gate.OnlyWaitingForSchedule && WakePlan.IsWakeable(w with { Gate = w.Gate.WithScheduleOpen() }, state)).ToList(),
             sleepers.Where(w => state.FailedAt.ContainsKey(w.Id) && !w.Gate.Paused && w.Mac != null).OrderBy(w => w.Name).ToList());
     }
 
@@ -200,3 +201,6 @@ public sealed class WorkerWaker
         }
     }
 }
+
+/// <summary>Sleeping workers as the stuck report counts them: those that can be counted on to wake now, those that will be once their closed schedule opens, and those whose last wake failed.</summary>
+public sealed record Sleepers(IReadOnlyList<WakeWorker> Wakeable, IReadOnlyList<WakeWorker> WakeableOnceOpen, IReadOnlyList<WakeWorker> Failed);

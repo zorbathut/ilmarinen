@@ -66,7 +66,7 @@ public class WorkerSessionRulesTests
             Assert.That(Ready(Session(Idle(DiagnosticStatus.Unhealthy))), Is.False, "unhealthy");
             Assert.That(Ready(Session(Idle(null))), Is.False, "no verdict yet");
             Assert.That(Ready(Session(ready), diagnosticOwed: true), Is.False, "a diagnostic owed");
-            Assert.That(Ready(Session(ready), heldByOperator: true), Is.False, "held by its operator");
+            Assert.That(Ready(Session(ready), heldByOperator: true), Is.False, "held by its operator: paused or off schedule");
             Assert.That(Ready(Session(ready), hasRunningJob: true), Is.False, "a job Running for it");
             Assert.That(Ready(Session(ready, bundleHash: "OLD"), serverBundleHash: "NEW"), Is.False, "a stale bundle");
             Assert.That(Ready(Session(ready with { Hold = WorkerHold.InUse })), Is.False, "a hold");

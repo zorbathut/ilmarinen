@@ -19,6 +19,8 @@ public class WorkerRepository
     private readonly WorkerSessions _sessions;
     private readonly WorkerBundleService _bundles;
     private readonly Wake.WakeStatus _wakeStatus;
+    private readonly OperatorGates _gates;
+    private readonly TimeProvider _time;
 
     // Diagnostic state, keyed by worker ID (not connection ID) so it survives reconnects. Cleared on revoke, not disconnect — a reconnecting worker re-pushes its cached diagnostic so the value here is replaced anyway, and keeping it across the brief reconnect window avoids a "no diagnostic" UI flicker.
     private readonly ConcurrentDictionary<Guid, DiagnosticReport> _workerDiagnostics = new();
@@ -32,12 +34,14 @@ public class WorkerRepository
     // Workspace deletes the worker refused while its job held the workspace, each with whether it has been sent again since: queued until the worker answers one it was sent. Kept across reconnects, lost with the server.
     private readonly ConcurrentDictionary<Guid, ImmutableDictionary<string, bool>> _queuedDeletes = new();
 
-    public WorkerRepository(IServiceScopeFactory scopeFactory, WorkerSessions sessions, WorkerBundleService bundles, Wake.WakeStatus wakeStatus)
+    public WorkerRepository(IServiceScopeFactory scopeFactory, WorkerSessions sessions, WorkerBundleService bundles, Wake.WakeStatus wakeStatus, OperatorGates gates, TimeProvider time)
     {
         _scopeFactory = scopeFactory;
         _sessions = sessions;
         _bundles = bundles;
         _wakeStatus = wakeStatus;
+        _gates = gates;
+        _time = time;
     }
 
     /// <summary>Records an authenticated handshake in the database, and returns whether the worker owes a diagnostic.</summary>
@@ -98,15 +102,15 @@ public class WorkerRepository
         var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
         var row = await db.Workers
             .Where(w => w.Id == session.WorkerId)
-            .Select(w => new { w.Mode, Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
+            .Select(w => new { Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
             .FirstOrDefaultAsync();
-        return new WorkerReadyCheck(row != null && IsReadyInMode(session, row.Mode, row.Busy), row?.Mode == WorkerMode.EvenWhileInUse);
+        return new WorkerReadyCheck(row != null && IsReadyUnder(session, row.Settings.Mode, _gates.Of(session.WorkerId, row.Settings, _time.GetUtcNow()), row.Busy), row?.Settings.Mode == WorkerMode.EvenWhileInUse);
     }
 
-    /// <summary>Readiness from the worker's stored mode: its operator gate, and the hold it is judged by (<see cref="WorkerReadiness.EffectiveHold"/>).</summary>
-    private bool IsReadyInMode(WorkerSession session, WorkerMode mode, bool hasRunningJob)
+    /// <summary>Readiness from the worker's stored mode and schedule: its operator gate, and the hold it is judged by (<see cref="WorkerReadiness.EffectiveHold"/>).</summary>
+    private bool IsReadyUnder(WorkerSession session, WorkerMode mode, OperatorGate gate, bool hasRunningJob)
     {
-        return IsReady(session, EffectiveHold(session, mode), OperatorGate.Of(mode).HoldsBack, hasRunningJob);
+        return IsReady(session, EffectiveHold(session, mode), gate.HoldsBack, hasRunningJob);
     }
 
     private static WorkerHold? EffectiveHold(WorkerSession session, WorkerMode mode)
@@ -119,11 +123,11 @@ public class WorkerRepository
         return WorkerReadiness.IsReady(session, hold, _sessions.DiagnosticOwed(session.WorkerId), heldByOperator, hasRunningJob, _bundles.CurrentHash);
     }
 
-    /// <summary>A connected worker as of one read of the sessions and the database: everything readiness and availability are decided from. Rank is its priority's.</summary>
-    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, OperatorGate Gate, bool Busy, WorkerHold? Hold);
+    /// <summary>A connected worker as of one read of the sessions, the database and the clock: everything readiness and availability are decided from. Rank is its priority's.</summary>
+    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, OperatorSettings Settings, OperatorGate Gate, bool Busy, WorkerHold? Hold);
 
     /// <summary>Every worker with a session, read through the workers table so a revoked worker still holding a connection never appears.</summary>
-    private async Task<IReadOnlyList<ConnectedWorker>> GetConnectedWorkersAsync()
+    private async Task<IReadOnlyList<ConnectedWorker>> GetConnectedWorkersAsync(DateTimeOffset now)
     {
         var sessions = _sessions.All();
         if (sessions.Count == 0)
@@ -137,7 +141,7 @@ public class WorkerRepository
         var workerIds = sessions.Select(s => s.WorkerId).ToList();
         var rows = (await db.Workers
             .Where(w => workerIds.Contains(w.Id))
-            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, w.Mode, Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
+            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
             .ToListAsync()).ToDictionary(w => w.Id);
 
         return sessions
@@ -145,7 +149,7 @@ public class WorkerRepository
             .Select(s =>
             {
                 var row = rows[s.WorkerId];
-                return new ConnectedWorker(s, row.Name, row.Rank, OperatorGate.Of(row.Mode), row.Busy, EffectiveHold(s, row.Mode));
+                return new ConnectedWorker(s, row.Name, row.Rank, row.Settings, _gates.Of(s.WorkerId, row.Settings, now), row.Busy, EffectiveHold(s, row.Settings.Mode));
             })
             .ToList();
     }
@@ -161,19 +165,25 @@ public class WorkerRepository
         return IsReady(w) || (w.Busy && !w.Gate.HoldsBack && w.Hold == null);
     }
 
+    /// <summary>Held back only by a closed schedule that will open, and available once it does: what it could take is waiting for it, not stuck.</summary>
+    private bool IsWaitingForSchedule(ConnectedWorker w)
+    {
+        return w.Gate.OnlyWaitingForSchedule && IsAvailable(w with { Gate = w.Gate.WithScheduleOpen() });
+    }
+
     /// <summary>
     /// The ready workers, with the ranks of their priorities and the workspaces they hold, highest first. Ties are ordered arbitrarily. A snapshot: dispatch re-checks each candidate under its lock before assigning.
     /// </summary>
     public async Task<IReadOnlyList<DispatchWorker>> GetReadyWorkersByPriorityAsync()
     {
-        return (await GetConnectedWorkersAsync())
+        return (await GetConnectedWorkersAsync(_time.GetUtcNow()))
             .Where(IsReady)
             .OrderByDescending(w => w.Rank)
             .Select(w => new DispatchWorker(w.Rank, DiskOf(w.Session.WorkerId)))
             .ToList();
     }
 
-    /// <summary>The worker as dispatch would see it once the job it runs now is over, or null if it wouldn't be ready even then (offline, paused, held, owing a diagnostic, about to update).</summary>
+    /// <summary>The worker as dispatch would see it once the job it runs now is over, or null if it wouldn't be ready even then (offline, paused or off schedule now, held, owing a diagnostic, about to update).</summary>
     public async Task<DispatchWorker?> GetOnceIdleAsync(Guid workerId)
     {
         if (_sessions.ByWorker(workerId) is not { } session)
@@ -185,9 +195,9 @@ public class WorkerRepository
         var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
         var row = await db.Workers
             .Where(w => w.Id == workerId)
-            .Select(w => new { w.Mode, w.Priority!.Rank })
+            .Select(w => new { Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), w.Priority!.Rank })
             .FirstOrDefaultAsync();
-        if (row == null || !WorkerReadiness.IsReadyOnceIdle(session, EffectiveHold(session, row.Mode), _sessions.DiagnosticOwed(workerId), OperatorGate.Of(row.Mode).HoldsBack, _bundles.CurrentHash))
+        if (row == null || !WorkerReadiness.IsReadyOnceIdle(session, EffectiveHold(session, row.Settings.Mode), _sessions.DiagnosticOwed(workerId), _gates.Of(workerId, row.Settings, _time.GetUtcNow()).HoldsBack, _bundles.CurrentHash))
         {
             return null;
         }
@@ -220,23 +230,32 @@ public class WorkerRepository
     }
 
     /// <summary>
-    /// The available workers (<see cref="GetAvailableWorkersAsync"/>), and from the same read the workers that only a pause or someone using their machine keeps from being available, with how many workers are connected at all. A worker both paused and in use is in both lists: either alone would still hold it back.
+    /// The available workers (<see cref="GetAvailableWorkersAsync"/>); from the same read, those waiting only for their schedule to open, with when it does; the workers that only a pause or someone using their machine keeps from being available or waiting; and how many workers are connected at all. A worker both paused and in use is in both lists: either alone would still hold it back.
     /// </summary>
     public async Task<WorkerAvailability> GetAvailabilityAsync()
     {
-        var connected = await GetConnectedWorkersAsync();
+        var now = _time.GetUtcNow();
+        var connected = await GetConnectedWorkersAsync(now);
         return new WorkerAvailability(
             connected.Where(IsAvailable).Select(w => new AvailableWorker(w.Session.WorkerId, w.Rank)).ToList(),
+            connected.Where(IsWaitingForSchedule).Select(w => new WaitingWorker(w.Session.WorkerId, w.Rank, OpensIn(w, now))).ToList(),
             HeldBackOnly(connected.Where(w => w.Gate.Paused)),
             HeldBackOnly(connected.Where(w => w.Hold == WorkerHold.InUse)),
             connected.Count);
     }
 
-    /// <summary>Those that would be available without their pause and without someone using their machine; held back for any other reason (stopping, going to sleep), they stay out.</summary>
+    // A schedule that will open changes within the week, so a closed one has a next change.
+    private TimeSpan OpensIn(ConnectedWorker w, DateTimeOffset now)
+    {
+        return _gates.Read(w.Session.WorkerId, w.Settings).Schedule!.NextChange(now)!.Value - now;
+    }
+
+    /// <summary>Those that would be available, or waiting only for their schedule, without their pause and without someone using their machine; held back for any other reason (stopping, going to sleep), they stay out.</summary>
     private IReadOnlyList<HeldBackWorker> HeldBackOnly(IEnumerable<ConnectedWorker> workers)
     {
         return workers
-            .Where(w => IsAvailable(w with { Gate = w.Gate with { Paused = false }, Hold = w.Hold == WorkerHold.InUse ? null : w.Hold }))
+            .Select(w => w with { Gate = w.Gate with { Paused = false }, Hold = w.Hold == WorkerHold.InUse ? null : w.Hold })
+            .Where(w => IsAvailable(w) || IsWaitingForSchedule(w))
             .OrderBy(w => w.Name)
             .Select(w => new HeldBackWorker(w.Name, w.Rank))
             .ToList();
@@ -249,14 +268,16 @@ public class WorkerRepository
         var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
 
         var rows = await db.Workers
-            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, w.Mode, w.WakeMacAddress, w.LastSeen, Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
+            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), w.WakeMacAddress, w.LastSeen, Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
             .ToListAsync();
 
+        var now = _time.GetUtcNow();
         return rows.Select(w =>
         {
             var session = _sessions.ByWorker(w.Id);
             var lastSeen = new DateTimeOffset(DateTime.SpecifyKind(w.LastSeen, DateTimeKind.Utc));
-            return new Wake.WakeWorker(w.Id, w.Name, w.Rank, OperatorGate.Of(w.Mode), w.WakeMacAddress, lastSeen, session != null, session != null && IsReadyInMode(session, w.Mode, w.Busy), w.Busy);
+            var gate = _gates.Of(w.Id, w.Settings, now);
+            return new Wake.WakeWorker(w.Id, w.Name, w.Rank, gate, w.WakeMacAddress, lastSeen, session != null, session != null && IsReadyUnder(session, w.Settings.Mode, gate, w.Busy), w.Busy);
         }).ToList();
     }
 
@@ -291,6 +312,23 @@ public class WorkerRepository
         var rows = await db.Workers
             .Where(w => w.Id == workerId)
             .ExecuteUpdateAsync(s => s.SetProperty(w => w.Mode, mode));
+
+        return rows > 0;
+    }
+
+    /// <summary>
+    /// Writes the stored schedule and nothing else: the text as the schedule gave it back, trimmed, and its zone, or nulls for none. To set a worker's schedule use JobScheduler.SetWorkerScheduleAsync, which validates it, keeps the write from racing a dispatch and dispatches afterwards.
+    /// </summary>
+    public async Task<bool> SetScheduleAsync(Guid workerId, WorkerSchedule? schedule)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+
+        var rows = await db.Workers
+            .Where(w => w.Id == workerId)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Schedule, schedule != null ? schedule.Text : null)
+                .SetProperty(w => w.ScheduleTimeZone, schedule != null ? schedule.Zone.Id : null));
 
         return rows > 0;
     }
@@ -439,6 +477,11 @@ public class WorkerRepository
         return await db.Workers.Where(w => w.Id == id).Select(w => w.Name).FirstOrDefaultAsync();
     }
 
+    private static OperatorSettings SettingsOf(Database.Entities.Worker w)
+    {
+        return new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone);
+    }
+
     public async Task<WorkerView?> GetByIdAsync(Guid id)
     {
         using var scope = _scopeFactory.CreateScope();
@@ -456,7 +499,8 @@ public class WorkerRepository
             .Select(j => new CurrentRun(j.Id, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId))
             .ToListAsync();
 
-        var isReady = session != null && IsReadyInMode(session, w.Mode, currentRuns.Count > 0);
+        var gate = _gates.Of(w.Id, SettingsOf(w), _time.GetUtcNow());
+        var isReady = session != null && IsReadyUnder(session, w.Mode, gate, currentRuns.Count > 0);
 
         return new WorkerView
         {
@@ -471,6 +515,10 @@ public class WorkerRepository
             ProtocolVersion = w.ProtocolVersion,
             Priority = PriorityRepository.ToRef(w.Priority!),
             Mode = w.Mode,
+            Schedule = w.Schedule,
+            ScheduleTimeZone = w.ScheduleTimeZone,
+            OffSchedule = gate.OffSchedule,
+            ScheduleError = _gates.Read(w.Id, SettingsOf(w)).Error,
             Hold = session?.State?.Hold,
             HoldWaived = session?.State?.Hold != null && EffectiveHold(session, w.Mode) == null,
             SpeaksTooOldAProtocolToTakeJobsWhileInUse = session != null && session.ProtocolVersion < WorkerReadiness.TakesJobsWhileInUseFromVersion,
@@ -512,6 +560,7 @@ public class WorkerRepository
             Name = w.Name,
             IsConnected = session != null,
             Mode = w.Mode,
+            OffSchedule = _gates.Of(w.Id, SettingsOf(w), _time.GetUtcNow()).OffSchedule,
             EffectiveHold = session != null ? EffectiveHold(session, w.Mode) : null,
             RunningJobIds = running
         };
@@ -537,11 +586,13 @@ public class WorkerRepository
             .ToListAsync();
 
         var workerToJobs = runningJobs.ToLookup(j => j.WorkerId!.Value, j => j.Run);
+        var now = _time.GetUtcNow();
 
         return workers.Select(w =>
         {
             var session = _sessions.ByWorker(w.Id);
-            var isReady = session != null && IsReadyInMode(session, w.Mode, workerToJobs[w.Id].Any());
+            var gate = _gates.Of(w.Id, SettingsOf(w), now);
+            var isReady = session != null && IsReadyUnder(session, w.Mode, gate, workerToJobs[w.Id].Any());
             _workerDiagnostics.TryGetValue(w.Id, out var diagnostic);
             _workerUsage.TryGetValue(w.Id, out var usage);
 
@@ -558,6 +609,10 @@ public class WorkerRepository
                 ProtocolVersion = w.ProtocolVersion,
                 Priority = PriorityRepository.ToRef(w.Priority!),
                 Mode = w.Mode,
+                Schedule = w.Schedule,
+                ScheduleTimeZone = w.ScheduleTimeZone,
+                OffSchedule = gate.OffSchedule,
+                ScheduleError = _gates.Read(w.Id, SettingsOf(w)).Error,
                 Hold = session?.State?.Hold,
                 HoldWaived = session?.State?.Hold != null && EffectiveHold(session, w.Mode) == null,
                 SpeaksTooOldAProtocolToTakeJobsWhileInUse = session != null && session.ProtocolVersion < WorkerReadiness.TakesJobsWhileInUseFromVersion,
@@ -587,7 +642,10 @@ public record AvailableWorker(Guid WorkerId, int Rank);
 /// <summary>A worker that would be available but for one thing an operator or a person at its machine can undo, with the rank of its priority.</summary>
 public record HeldBackWorker(string Name, int Rank);
 
-public record WorkerAvailability(IReadOnlyList<AvailableWorker> Available, IReadOnlyList<HeldBackWorker> PausedButOtherwiseAvailable, IReadOnlyList<HeldBackWorker> InUseButOtherwiseAvailable, int Connected);
+/// <summary>A connected worker held back only by its closed schedule, which opens in <see cref="OpensIn"/> as of when it was read, and available once it does; with the rank of its priority.</summary>
+public record WaitingWorker(Guid WorkerId, int Rank, TimeSpan OpensIn);
+
+public record WorkerAvailability(IReadOnlyList<AvailableWorker> Available, IReadOnlyList<WaitingWorker> WaitingForSchedule, IReadOnlyList<HeldBackWorker> PausedButOtherwiseAvailable, IReadOnlyList<HeldBackWorker> InUseButOtherwiseAvailable, int Connected);
 
 public record WorkerView
 {
@@ -623,6 +681,17 @@ public record WorkerView
     {
         get { return Mode == WorkerMode.Paused; }
     }
+
+    /// <summary>When the worker may be handed new jobs, as its operator wrote it (<see cref="WorkerSchedule"/>), in the wall time of <see cref="ScheduleTimeZone"/>; null for any time.</summary>
+    public string? Schedule { get; init; }
+
+    public string? ScheduleTimeZone { get; init; }
+
+    /// <summary>Its schedule is closed now, or can't be read (<see cref="ScheduleError"/>): it is sent no new jobs.</summary>
+    public bool OffSchedule { get; init; }
+
+    /// <summary>Why its stored schedule can't be read, if it can't; until it is set again, the worker counts as off schedule.</summary>
+    public string? ScheduleError { get; init; }
 
     /// <summary>Why the worker says it is taking no new jobs, if it is; the server may not hold it to that (<see cref="HoldWaived"/>).</summary>
     public WorkerHold? Hold { get; init; }

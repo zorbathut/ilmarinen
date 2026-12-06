@@ -162,6 +162,26 @@ public class QueueForecastTests
         Assert.That(estimate.EstimatedDrainSeconds, Is.EqualTo(2 * 60));
     }
 
+    // A worker waiting for its schedule takes its share of the queue from when the schedule opens, not now; it is counted on, but not as available.
+    [Test]
+    public void AWorkerWaitingForItsSchedule_TakesWorkFromWhenItOpens()
+    {
+        var estimate = Forecast([], [], [Job("a", 10)], [new WaitingWorker(Other, StandardRank.Medium, TimeSpan.FromMinutes(30))]);
+
+        Assert.That(estimate.EstimatedDrainSeconds, Is.EqualTo(40 * 60));
+        Assert.That(estimate.UnsatisfiableJobs, Is.Zero);
+        Assert.That(estimate.AvailableWorkers, Is.Zero);
+    }
+
+    [Test]
+    public void AWorkerWaitingForItsSchedule_StillQualifiesAJob_ThatOnlyItCouldTake()
+    {
+        var estimate = Forecast([Worker(Guid.NewGuid(), StandardRank.Low)], [], [Job("a", 10, StandardRank.High)], [new WaitingWorker(Other, StandardRank.High, TimeSpan.FromMinutes(5))]);
+
+        Assert.That(estimate.UnsatisfiableJobs, Is.Zero);
+        Assert.That(estimate.EstimatedDrainSeconds, Is.EqualTo(15 * 60));
+    }
+
     // Disconnected mid-job: it still has to finish, but its worker isn't there to take anything else.
     [Test]
     public void ARunningJobWhoseWorkerIsntAvailable_CountsButOffersNoLane()
@@ -172,9 +192,9 @@ public class QueueForecastTests
         Assert.That(estimate.RunningJobs, Is.EqualTo(1));
     }
 
-    private QueueEstimate Forecast(IReadOnlyList<AvailableWorker> workers, IReadOnlyList<QueueForecast.RunningJob> running, IReadOnlyList<QueueForecast.QueuedJob> queued)
+    private QueueEstimate Forecast(IReadOnlyList<AvailableWorker> workers, IReadOnlyList<QueueForecast.RunningJob> running, IReadOnlyList<QueueForecast.QueuedJob> queued, IReadOnlyList<WaitingWorker>? waiting = null)
     {
-        return QueueForecast.Estimate(workers, connectedWorkers: workers.Count, running, queued, new ScriptEstimates(_perWorker, _acrossWorkers));
+        return QueueForecast.Estimate(workers, waiting ?? [], connectedWorkers: workers.Count + (waiting?.Count ?? 0), running, queued, new ScriptEstimates(_perWorker, _acrossWorkers));
     }
 
     private static AvailableWorker Worker(Guid id, int priority)

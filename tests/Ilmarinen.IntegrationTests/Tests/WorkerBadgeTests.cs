@@ -12,7 +12,7 @@ namespace Ilmarinen.IntegrationTests.Tests;
 [TestFixture]
 public class WorkerBadgeTests
 {
-    private static WorkerView Worker(bool connected = true, bool ready = false, bool busy = false, bool paused = false, DiagnosticStatus? diagnostic = null, WorkerHold? hold = null, bool waking = false, DateTimeOffset? wakeFailedAt = null, bool noRoom = false, bool holdWaived = false, WorkerMode? mode = null)
+    private static WorkerView Worker(bool connected = true, bool ready = false, bool busy = false, bool paused = false, DiagnosticStatus? diagnostic = null, WorkerHold? hold = null, bool waking = false, DateTimeOffset? wakeFailedAt = null, bool noRoom = false, bool holdWaived = false, WorkerMode? mode = null, bool offSchedule = false)
     {
         return new WorkerView
         {
@@ -23,6 +23,7 @@ public class WorkerBadgeTests
             IsConnected = connected,
             IsReady = ready,
             Mode = mode ?? (paused ? WorkerMode.Paused : WorkerMode.Normal),
+            OffSchedule = offSchedule,
             HoldWaived = holdWaived,
             Hold = hold,
             IsWaking = waking,
@@ -50,6 +51,25 @@ public class WorkerBadgeTests
 
         Assert.That(paused, Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker(ready: true))));
         Assert.That(paused, Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker(busy: true, paused: true))));
+    }
+
+    [Test]
+    public void AClosedSchedule_ChangesTheLabel_IdleBusyOrOffline_AndReadsUnlikeAPause()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(WorkerBadge.GetStatusLabel(Worker(offSchedule: true)), Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker())), "idle");
+            Assert.That(WorkerBadge.GetStatusLabel(Worker(busy: true, offSchedule: true)), Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker(busy: true))), "busy");
+            Assert.That(WorkerBadge.GetStatusLabel(Worker(connected: false, offSchedule: true)), Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker(connected: false))), "offline");
+            Assert.That(WorkerBadge.GetStatusLabel(Worker(offSchedule: true)), Is.Not.EqualTo(WorkerBadge.GetStatusLabel(Worker(paused: true))), "unlike a pause");
+            Assert.That(WorkerBadge.GetStatusLabel(Worker(paused: true, offSchedule: true)), Is.EqualTo(WorkerBadge.GetStatusLabel(Worker(paused: true))), "the pause outranks it");
+        });
+    }
+
+    [Test]
+    public void AWorkerOffSchedule_HasThePausedBadge()
+    {
+        Assert.That(WorkerBadge.GetBadgeClass(Worker(offSchedule: true)), Is.EqualTo(WorkerBadge.GetBadgeClass(Worker(paused: true))));
     }
 
     [Test]
