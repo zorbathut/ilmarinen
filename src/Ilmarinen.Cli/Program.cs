@@ -60,6 +60,8 @@ internal class Commands
                 }
             };
 
+            await ReapDockerAsync(cts.Token);
+
             using var runner = new PipelineRunner();
             var success = await runner.RunAsync(scriptResult.Steps, cts.Token);
 
@@ -71,6 +73,34 @@ internal class Commands
             if (Environment.GetEnvironmentVariable("DEBUG") != null)
                 Console.Error.WriteLine(ex.StackTrace);
             return 1;
+        }
+    }
+
+    /// <summary>Removes what earlier runs on this daemon left behind once their process is provably dead, and says how much it couldn't judge. See CLAUDE.md "Docker cleanup".</summary>
+    private static async Task ReapDockerAsync(CancellationToken cancellationToken)
+    {
+        DockerReaper.Report report;
+        try
+        {
+            using var client = DockerClientFactory.Create();
+            var owner = await ResourceOwner.DetectAsync(client, cancellationToken);
+            report = await new DockerReaper(client, owner, message => Console.Error.WriteLine($"Warning: {message}")).ReapAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Housekeeping: the run doesn't need it, and if Docker itself is the problem, the run says so next.
+            Console.Error.WriteLine($"Warning: couldn't clean up after earlier runs: {ex.Message}");
+            return;
+        }
+
+        var removed = report.ContainersRemoved + report.NetworksRemoved + report.ImagesRemoved;
+        if (removed > 0)
+        {
+            Console.WriteLine($"Removed what earlier runs left: {report.ContainersRemoved} containers, {report.NetworksRemoved} networks, {report.ImagesRemoved} images");
+        }
+        foreach (var stuck in report.NetworksStuck)
+        {
+            Console.WriteLine($"Couldn't remove an earlier run's network: {stuck}");
         }
     }
 

@@ -96,7 +96,7 @@ public class PipelineRunner : IDisposable
     {
         var branch = await GetGitBranch();
         var commit = await GetGitCommit();
-        var networkName = $"ilmarinen-{Guid.NewGuid():N}";
+        var networkName = DockerReaper.NewRunNetworkName();
         NetworkName = networkName;
         var runId = Guid.CreateVersion7();
 
@@ -113,7 +113,8 @@ public class PipelineRunner : IDisposable
         WriteInfo("");
 
         // Create a network for this pipeline run
-        await CreateNetworkAsync(networkName);
+        var owner = await ResourceOwner.DetectAsync(_client, cancellationToken);
+        await CreateNetworkAsync(networkName, owner);
         _progress = new PipelineProgress(networkName, null, null, null);
 
         // Images earlier steps returned, so a step that runs one is known to depend on the step that made it.
@@ -177,8 +178,7 @@ public class PipelineRunner : IDisposable
         {
             _progress = new PipelineProgress(networkName, null, null, null);
 
-            // Clean up the network
-            await RemoveNetworkAsync(networkName);
+            await RemoveNetworkAsync(networkName, owner);
         }
     }
 
@@ -438,24 +438,14 @@ public class PipelineRunner : IDisposable
         return string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c));
     }
 
-    private async Task CreateNetworkAsync(string name)
+    private async Task CreateNetworkAsync(string name, ResourceOwner? owner)
     {
-        // The PID namespace goes with the PID so a cleanup can tell whether the PID is one it can check: a worker in a container labels its networks with an in-container PID.
-        var labels = new Dictionary<string, string>
-        {
-            ["ilmarinen.test.pid"] = Environment.ProcessId.ToString()
-        };
-        var pidNamespaceId = LinuxInterop.GetPidNamespaceId();
-        if (pidNamespaceId != null)
-        {
-            labels["ilmarinen.test.pidns"] = pidNamespaceId;
-        }
-
+        // The network carries the run's owner, and everything else the run makes is tied to the network, so a reaper can collect all of it once this process is provably dead. See CLAUDE.md "Docker cleanup".
         await _client.Networks.CreateNetworkAsync(new NetworksCreateParameters
         {
             Name = name,
             Driver = "bridge",
-            Labels = labels
+            Labels = owner?.Labels() ?? []
         });
 
         // In Docker-in-Docker: connect worker container to the network so job containers can reach the AgentApiServer via Docker DNS
@@ -465,7 +455,10 @@ public class PipelineRunner : IDisposable
         }
     }
 
-    private async Task RemoveNetworkAsync(string name)
+    /// <summary>
+    /// Takes the run's network down with everything the run left: containers a cancelled step never got to stop (its services and nested containers, started or not: the shell that would have stopped them died with the step container), then the network. Best-effort: what fails here is left for a reaper, so it leaves a breadcrumb.
+    /// </summary>
+    private async Task RemoveNetworkAsync(string name, ResourceOwner? owner)
     {
         // In Docker-in-Docker: disconnect worker container first
         if (_workerContainerId != null)
@@ -483,56 +476,15 @@ public class PipelineRunner : IDisposable
             }
         }
 
-        await RemoveContainersLeftOnNetworkAsync(name);
-
+        var reaper = new DockerReaper(_client, owner, message => WriteInfo($"Warning: {message}"));
         try
         {
+            await reaper.RemoveNetworkMembersAsync(name, default);
             await _client.Networks.DeleteNetworkAsync(name);
         }
         catch (Exception ex)
         {
-            WriteInfo($"Warning: failed to remove network {name}: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// Clears out whatever the job left on its network. A step that was cancelled never got to stop the services and nested containers it started — the shell that would have done it died with the step container — and they would otherwise outlive the job. Found with the network filter rather than the network's endpoints, which list only running containers: a docker run the cancel cut short between creating its container and starting it leaves one that never started, and one that exited stays too.
-    /// </summary>
-    private async Task RemoveContainersLeftOnNetworkAsync(string name)
-    {
-        try
-        {
-            var containers = await _client.Containers.ListContainersAsync(new ContainersListParameters
-            {
-                All = true,
-                Filters = new Dictionary<string, IDictionary<string, bool>>
-                {
-                    ["network"] = new Dictionary<string, bool> { [name] = true }
-                }
-            });
-
-            foreach (var container in containers)
-            {
-                // The worker's own container attaches itself in Docker-in-Docker; it outlives the job by definition, and the disconnect above should already have taken it off.
-                if (_workerContainerId != null && container.ID.StartsWith(_workerContainerId, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    await _client.Containers.RemoveContainerAsync(container.ID,
-                        new ContainerRemoveParameters { Force = true, RemoveVolumes = true });
-                }
-                catch (Exception ex)
-                {
-                    WriteInfo($"Warning: failed to remove container {container.ID[..12]} left on network {name}: {ex.Message}");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            WriteInfo($"Warning: could not check network {name} for leftover containers: {ex.Message}");
+            WriteInfo($"Warning: failed to clean up network {name}: {ex.Message}");
         }
     }
 

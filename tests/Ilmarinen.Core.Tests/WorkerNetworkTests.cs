@@ -81,14 +81,8 @@ public class WorkerNetworkTests
 
     private static async Task CreateNetworkAsync(DockerClient client, string name)
     {
-        var labels = new Dictionary<string, string> { ["ilmarinen.test.pid"] = Environment.ProcessId.ToString() };
-        var pidNamespaceId = LinuxInterop.GetPidNamespaceId();
-        if (pidNamespaceId != null)
-        {
-            labels["ilmarinen.test.pidns"] = pidNamespaceId;
-        }
-
-        await client.Networks.CreateNetworkAsync(new NetworksCreateParameters { Name = name, Driver = "bridge", Labels = labels });
+        var owner = await ResourceOwner.DetectAsync(client, default);
+        await client.Networks.CreateNetworkAsync(new NetworksCreateParameters { Name = name, Driver = "bridge", Labels = owner?.Labels() ?? [] });
     }
 
     private static async Task<string> GatewayOfAsync(DockerClient client, string network)

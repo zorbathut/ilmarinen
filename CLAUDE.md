@@ -368,6 +368,20 @@ The server accepts any worker whose protocol version lies from `WorkerProtocol.M
 
 **Deploying.** The server's deploy README (`deploy/server-docker/README.md`, Upgrading) has the recipes: a compatible change just deploys; a raised minimum, or a rollback across a version change, drains first (`ilmarinen drain --wait`).
 
+### Docker cleanup
+
+Everything Ilmarinen creates on a Docker daemon is removed by its creator when it finishes, and otherwise by a **reaper** (`DockerReaper`) once the creator is provably dead. `ilmarinen run` reaps at its start, and the integration tests once per run. Many processes share one daemon (CLI runs, workers on the host and in containers, a score of test sessions), so a reaper deletes only on proof and never guesses.
+
+- **Convention: anything made on the daemon is collectable.** It must sit on a run's network, be named by one (auto-tagged images are `ilmarinen-build:<network guid>-<guid>`), or carry `ResourceOwner.Labels()`. Nothing else is ever collected. Only networks and standalone containers (test fixtures' postgres) carry owner labels. The rest is owned through its network, because labels on images are inherited by everything built `FROM` them and merged into every container run from them.
+- **Owner labels** (`ilmarinen.owner.*`, schema `v=1`) name the process: PID namespace (with boot ID), PID and start time, and the container it runs in with that container's `StartedAt`. A PID is checkable only from its own namespace, but a container is checkable from anywhere on the daemon.
+- **Proof of death:**
+  - the owner container is gone, stopped, or restarted
+  - the owner's namespace is the reaper's own, and the PID is gone (`kill(pid, 0)` says ESRCH; EPERM means alive) or has another start time
+  - a container's network or an image's network no longer exists
+
+  Anything else is Unknown, and is never deleted. There is no boot-ID proof (the daemon may run under another kernel) and no age-based proof. The legacy `ilmarinen.test.*`/`ilmarinen.diagnostic.*` labels, which older versions still write, are only ever evidence of life.
+- **Unknowns are reported, never deleted.** `DockerReaper.ReapAsync` lists them as leftovers.
+
 ### Worker Self-Update (launcher mode)
 
 The server can serve a zipped worker publish output (baked into its image; `ServerConfig.WorkerBundlePath`) at `GET /hub/workers/bundle/manifest` and `/download` on the worker port. The manifest is a frozen JSON contract carrying the bundle's SHA-256 and an ECDSA signature that the launcher verifies with the server public key inside `ILMARINEN_WORKER_KEY`. Workers launched by `Ilmarinen.WorkerLauncher` (env `ILMARINEN_BUNDLE_HASH`) report their bundle hash at auth and drain when it is stale — once idle with every outcome acknowledged — exiting with `WorkerExitCodes.UpdateRequired` so the launcher relaunches them from the current bundle. Classic workers (no bundle hash) are unaffected; the mode is opt-in per host.

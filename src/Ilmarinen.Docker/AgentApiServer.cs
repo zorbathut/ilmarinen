@@ -162,7 +162,7 @@ public class AgentApiServer : IAsyncDisposable
     private async Task HandleBuildCommand(HttpListenerRequest request, HttpListenerResponse response)
     {
         var body = await ReadJsonBody<BuildRequest>(request);
-        await WriteTextResponse(response, DockerJobContext.BuildAgentBuildCommand(body.Dockerfile, body.Tag, body.Context ?? ".", body.BuildArgs));
+        await WriteTextResponse(response, DockerJobContext.BuildAgentBuildCommand(body.Dockerfile, body.Tag ?? _currentContext!.GenerateBuildTag(), body.Context ?? ".", body.BuildArgs));
     }
 
     private async Task HandleSecret(HttpListenerRequest request, HttpListenerResponse response, string name)

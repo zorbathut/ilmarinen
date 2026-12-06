@@ -1,9 +1,9 @@
 using Docker.DotNet.Models;
 using Docker.DotNet;
+using Ilmarinen.Docker;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -42,19 +42,16 @@ public class TestPostgresContainer : IAsyncDisposable
 
     public async Task StartAsync()
     {
-        var pid = Environment.ProcessId;
-        // A PID means nothing outside its own namespace, so the watchdog below matches on both: two runs in containers on one daemon see the same small PIDs and would otherwise reap each other's containers.
-        var pidNamespace = Ilmarinen.Docker.LinuxInterop.GetPidNamespaceId();
-        var ownerFilters = $"--filter label=ilmarinen.test.pid={pid}" + (pidNamespace != null ? $" --filter 'label=ilmarinen.test.pidns={pidNamespace}'" : "");
-
         await PullImageIfNeededAsync();
 
-        // Create container with PID label for watchdog-based cleanup
+        // Owned by this test process, and through it by the step container it may run in, so a reaper collects it when either is gone. See CLAUDE.md "Docker cleanup".
+        var owner = await ResourceOwner.DetectAsync(_client, default);
+
         // Use empty HostPort to let Docker assign a random available port (avoids race conditions)
         var response = await _client.Containers.CreateContainerAsync(new CreateContainerParameters
         {
             Image = PostgresImage,
-            Labels = OwnerLabels(pid, pidNamespace),
+            Labels = owner?.Labels() ?? [],
             Env =
             [
                 $"POSTGRES_DB={Database}",
@@ -84,19 +81,6 @@ public class TestPostgresContainer : IAsyncDisposable
         var inspect = await _client.Containers.InspectContainerAsync(_containerId);
         var hostPort = inspect.NetworkSettings.Ports["5432/tcp"].First().HostPort;
         Port = int.Parse(hostPort);
-
-        // Spawn detached watchdog that kills containers if test process dies.
-        // Uses setsid -f to create new session AND fork - this makes the watchdog:
-        // 1. Immune to SIGHUP when parent dies
-        // 2. Independent of parent's file descriptors (no broken pipe issues)
-        // We can't track/kill this process (it's double-forked), but that's fine - on normal dispose the container is already stopped.
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = "setsid",
-            Arguments = $"-f /bin/sh -c \"while kill -0 {pid} 2>/dev/null; do sleep 1; done; docker rm -f $(docker ps -aq {ownerFilters}) 2>/dev/null; docker network rm $(docker network ls -q {ownerFilters}) 2>/dev/null\" </dev/null >/dev/null 2>&1",
-            UseShellExecute = false,
-            CreateNoWindow = true
-        });
 
         await WaitForReadyAsync();
     }
@@ -134,16 +118,6 @@ public class TestPostgresContainer : IAsyncDisposable
         }
 
         throw new TimeoutException($"PostgreSQL container did not become ready within {timeout}");
-    }
-
-    private static Dictionary<string, string> OwnerLabels(int pid, string? pidNamespace)
-    {
-        var labels = new Dictionary<string, string> { ["ilmarinen.test.pid"] = pid.ToString() };
-        if (pidNamespace != null)
-        {
-            labels["ilmarinen.test.pidns"] = pidNamespace;
-        }
-        return labels;
     }
 
     private async Task PullImageIfNeededAsync()

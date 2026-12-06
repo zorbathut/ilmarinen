@@ -157,17 +157,17 @@ public class DockerJobContext : IJobContext
         return ImageRef.From(imageTag);
     }
 
-    private static string GenerateBuildTag()
+    /// <summary>The tag for an image built without one. It names the job's network, which is what ties the image to the run: the run removes it at its end, or a reaper does once the network is gone.</summary>
+    internal string GenerateBuildTag()
     {
-        return $"ilmarinen-build:{Guid.NewGuid():N}";
+        return DockerReaper.BuildTagFor(_networkName);
     }
 
     /// <summary>
     /// The command `ilmarinen-agent build` runs in the step: docker's output goes to stderr so that stdout carries only the image reference, which is what callers capture, and docker's exit code is the command's.
     /// </summary>
-    internal static string BuildAgentBuildCommand(string? dockerfile, string? tag, string context, IDictionary<string, string>? buildArgs)
+    internal static string BuildAgentBuildCommand(string? dockerfile, string imageTag, string context, IDictionary<string, string>? buildArgs)
     {
-        var imageTag = tag ?? GenerateBuildTag();
         return $"{BuildDockerBuildCommand(dockerfile, imageTag, context, buildArgs)} >&2 && printf '%s\\n' {EscapeShellArg(imageTag)}";
     }
 

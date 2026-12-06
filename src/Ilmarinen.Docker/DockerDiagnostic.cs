@@ -247,23 +247,15 @@ public class DockerDiagnostic : IAsyncDisposable
             // Spin up an AgentApiServer so the agent_api_reachability step can probe it. Doing this here (rather than as a separate step) means the test container is already configured with the right ILMARINEN_API/_TOKEN env vars from start.
             _apiServer = new AgentApiServer();
 
-            _testNetworkName = $"ilmarinen-diag-{Guid.NewGuid():N}";
-            // The PID namespace goes with the PID so a cleanup can tell whether the PID is one it can check.
-            var labels = new Dictionary<string, string>
-            {
-                ["ilmarinen.diagnostic.pid"] = Environment.ProcessId.ToString()
-            };
-            var pidNamespaceId = LinuxInterop.GetPidNamespaceId();
-            if (pidNamespaceId != null)
-            {
-                labels["ilmarinen.diagnostic.pidns"] = pidNamespaceId;
-            }
+            _testNetworkName = DockerReaper.NewDiagnosticNetworkName();
+            // Owned like a job's network, so a reaper collects it and its container if this process dies mid-check.
+            var owner = await ResourceOwner.DetectAsync(_client, ct);
 
             await _client.Networks.CreateNetworkAsync(new NetworksCreateParameters
             {
                 Name = _testNetworkName,
                 Driver = "bridge",
-                Labels = labels
+                Labels = owner?.Labels() ?? []
             }, ct);
 
             // In Docker-in-Docker, attach the worker container to the diagnostic network so the test container can reach the AgentApiServer running inside the worker.
@@ -490,7 +482,7 @@ public class DockerDiagnostic : IAsyncDisposable
                 Success = false,
                 Message = string.Join("; ", errors),
                 Failure = FailureKind.None,
-                Suggestion = "Stale containers or networks may need manual cleanup. List leftovers with `docker network ls --filter label=ilmarinen.diagnostic.pid`."
+                Suggestion = "What this check left is removed by the next Docker sweep in this PID namespace (a worker's, or `ilmarinen run`'s). To look now: `docker network ls --filter label=ilmarinen.owner.v`."
             };
         }
 
