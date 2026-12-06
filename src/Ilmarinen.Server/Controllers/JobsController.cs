@@ -607,7 +607,7 @@ public class JobsController : ControllerBase
             return BadRequest("startedAt needs a time zone: pass the job's startedAt as GET /api/jobs/{id} gives it.");
         }
 
-        if (await _scheduler.PuntJobAsync(id, startedAt.Value, request.Force, "the REST API") is not { } answer)
+        if (await _scheduler.PuntJobAsync(id, startedAt.Value, request.Force, "from the REST API") is not { } answer)
         {
             return NotFound();
         }

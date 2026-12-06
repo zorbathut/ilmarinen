@@ -56,7 +56,7 @@ public class PuntRunTests
             await WaitUntilAsync(() => Task.FromResult(File.Exists(runs) && File.ReadAllText(runs).Trim() == "1"), "the first run to start");
 
             var startedAt = (await _fixture.GetJobAsync(jobId)).StartedAt!.Value;
-            var answer = await _fixture.Services.GetRequiredService<JobScheduler>().PuntJobAsync(jobId, startedAt, force: true, "a test");
+            var answer = await _fixture.Services.GetRequiredService<JobScheduler>().PuntJobAsync(jobId, startedAt, force: true, "from a test");
             Assert.That(answer!.Status, Is.EqualTo(PuntStatus.Requested));
 
             await WaitUntilAsync(() => Task.FromResult(File.Exists(runs) && File.ReadAllText(runs).Trim() == "2"), "the second run to start");

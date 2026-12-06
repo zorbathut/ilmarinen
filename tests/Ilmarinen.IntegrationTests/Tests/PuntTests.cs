@@ -181,7 +181,7 @@ public class PuntTests
         await worker.ReportAsync(worker.Idle());
         Assert.That((await _fixture.GetJobAsync(jobId)).Status, Is.EqualTo(JobStatus.Running), "running again");
 
-        var stale = await Scheduler.PuntJobAsync(jobId, firstStarted, force: true, "a test");
+        var stale = await Scheduler.PuntJobAsync(jobId, firstStarted, force: true, "from a test");
 
         Assert.That(stale!.Status, Is.EqualTo(PuntStatus.Stale));
         Assert.That((await _fixture.GetJobAsync(jobId)).PuntRequested, Is.False);
@@ -193,8 +193,8 @@ public class PuntTests
     {
         var jobId = await SubmitAsync();
 
-        Assert.That((await Scheduler.PuntJobAsync(jobId, DateTime.UtcNow, force: true, "a test"))!.Status, Is.EqualTo(PuntStatus.NotRunning));
-        Assert.That(await Scheduler.PuntJobAsync(Guid.NewGuid(), DateTime.UtcNow, force: true, "a test"), Is.Null);
+        Assert.That((await Scheduler.PuntJobAsync(jobId, DateTime.UtcNow, force: true, "from a test"))!.Status, Is.EqualTo(PuntStatus.NotRunning));
+        Assert.That(await Scheduler.PuntJobAsync(Guid.NewGuid(), DateTime.UtcNow, force: true, "from a test"), Is.Null);
     }
 
     [Test]
@@ -350,7 +350,7 @@ public class PuntTests
     private async Task<PuntAnswer> PuntAsync(Guid jobId, bool force)
     {
         var startedAt = (await _fixture.GetJobAsync(jobId)).StartedAt!.Value;
-        return (await Scheduler.PuntJobAsync(jobId, startedAt, force, "a test"))!;
+        return (await Scheduler.PuntJobAsync(jobId, startedAt, force, "from a test"))!;
     }
 
     private static string Line(string type, string text)

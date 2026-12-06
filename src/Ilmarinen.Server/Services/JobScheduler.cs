@@ -683,9 +683,9 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Punts a job: tells its worker to stop the run, and once the worker reports it stopped, puts the job back in the queue for any worker, its log kept and carried on (<see cref="RequeuePuntedAsync"/>). The job stays Running for its worker until then, so the stopped run and the next never overlap. Refused for a run other than the one that started at <paramref name="startedAt"/>, which the caller saw, and, unless <paramref name="force"/>, when the job would only come straight back to the same worker. Taken under the worker's lock, like a cancel. <paramref name="source"/> says in the log where the request came from.
+    /// Punts a job: tells its worker to stop the run, and once the worker reports it stopped, puts the job back in the queue for any worker, its log kept and carried on (<see cref="RequeuePuntedAsync"/>). The job stays Running for its worker until then, so the stopped run and the next never overlap. Refused for a run other than the one that started at <paramref name="startedAt"/>, which the caller saw, and, unless <paramref name="force"/>, when the job would only come straight back to the same worker. Taken under the worker's lock, like a cancel, so never call it holding that lock. <paramref name="by"/> finishes "Punted ..." in the log, saying where the request came from.
     /// </summary>
-    public async Task<PuntAnswer?> PuntJobAsync(Guid jobId, DateTime startedAt, bool force, string source)
+    public async Task<PuntAnswer?> PuntJobAsync(Guid jobId, DateTime startedAt, bool force, string by)
     {
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
@@ -710,7 +710,7 @@ public class JobScheduler
         using (await _sessions.LockAsync(owner))
         {
             var connected = _sessions.ByWorker(owner) != null;
-            var result = await jobs.TryRequestPuntAsync(jobId, owner, startedAt);
+            var result = await RequestPuntUnderLockAsync(jobs, owner, workerName, jobId, startedAt, by);
             if (result == PuntRequestResult.Stale)
             {
                 return new PuntAnswer(PuntStatus.Stale, forecast, connected);
@@ -722,12 +722,24 @@ public class JobScheduler
 
             // Sent once: the messenger only loses it with the connection, and then the worker's Resume is told to stop the run instead.
             SendCancel(owner, jobId);
-            var when = connected ? "" : $" once it reconnects (it isn't connected now)";
-            await _logStream.AppendLineAsync(jobId, $"Punted from {source} at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC: stopping this run on {workerName}{when}; the job goes back in the queue when it has stopped.");
-            _logger.LogInformation("Punting job {JobId} from worker {WorkerId}, as asked from {Source}", jobId, owner, source);
-            _uiEvents.NotifyJobsChanged();
             return new PuntAnswer(PuntStatus.Requested, forecast, connected);
         }
+    }
+
+    /// <summary>Marks a run punted, and says so in its log, if it is still the run that started at <paramref name="startedAt"/> and isn't punted already. Stopping it is the caller's. Caller holds the worker's lock. <paramref name="by"/> finishes "Punted ..." in the log.</summary>
+    private async Task<PuntRequestResult> RequestPuntUnderLockAsync(JobRepository jobs, Guid workerId, string workerName, Guid jobId, DateTime startedAt, string by)
+    {
+        var result = await jobs.TryRequestPuntAsync(jobId, workerId, startedAt);
+        if (result != PuntRequestResult.Requested)
+        {
+            return result;
+        }
+
+        var when = _sessions.ByWorker(workerId) != null ? "" : $" once it reconnects (it isn't connected now)";
+        await _logStream.AppendLineAsync(jobId, $"Punted {by} at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC: stopping this run on {workerName}{when}; the job goes back in the queue when it has stopped.");
+        _logger.LogInformation("Punting job {JobId} from worker {WorkerId}: punted {By}", jobId, workerId, by);
+        _uiEvents.NotifyJobsChanged();
+        return result;
     }
 
     /// <summary>Where the job would go if it were punted now (<see cref="PuntPlan"/>): a snapshot, taken without locks, like <see cref="GetQueueEstimateAsync"/>. For a job that isn't running, where it would go from the queue.</summary>

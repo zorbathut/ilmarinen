@@ -102,7 +102,7 @@
         busy = true;
         try
         {
-            var answer = await Scheduler.PuntJobAsync(JobId, startedAt, force: forecast.Outcome == PuntOutcome.ComesBack, "the web UI");
+            var answer = await Scheduler.PuntJobAsync(JobId, startedAt, force: forecast.Outcome == PuntOutcome.ComesBack, "from the web UI");
             switch (answer?.Status)
             {
                 case PuntStatus.Requested:
