@@ -1,6 +1,7 @@
 using Ilmarinen.IntegrationTests.Fixtures;
 using Ilmarinen.Protocol;
 using Ilmarinen.Server.Services.Wake;
+using Ilmarinen.Server.Services;
 using NUnit.Framework;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -23,7 +24,7 @@ public class WakePlanTests
 
     private static WakeWorker Sleeper(string name, int priority = StandardRank.Medium, string? mac = "aa:bb:cc:dd:ee:ff", bool paused = false, TimeSpan? asleepFor = null, bool hasRunningJob = false)
     {
-        return new WakeWorker(Guid.NewGuid(), name, priority, paused, mac, Now - (asleepFor ?? TimeSpan.FromHours(1)), Connected: false, Ready: false, HasRunningJob: hasRunningJob);
+        return new WakeWorker(Guid.NewGuid(), name, priority, new OperatorGate(paused), mac, Now - (asleepFor ?? TimeSpan.FromHours(1)), Connected: false, Ready: false, HasRunningJob: hasRunningJob);
     }
 
     private static WakeWorker Back(WakeWorker worker, bool ready = true, bool hasRunningJob = false)

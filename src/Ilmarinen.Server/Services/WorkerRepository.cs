@@ -103,10 +103,10 @@ public class WorkerRepository
         return new WorkerReadyCheck(row != null && IsReadyInMode(session, row.Mode, row.Busy), row?.Mode == WorkerMode.EvenWhileInUse);
     }
 
-    /// <summary>Readiness from the worker's stored mode: its pause, and the hold it is judged by (<see cref="WorkerReadiness.EffectiveHold"/>).</summary>
+    /// <summary>Readiness from the worker's stored mode: its operator gate, and the hold it is judged by (<see cref="WorkerReadiness.EffectiveHold"/>).</summary>
     private bool IsReadyInMode(WorkerSession session, WorkerMode mode, bool hasRunningJob)
     {
-        return IsReady(session, EffectiveHold(session, mode), mode == WorkerMode.Paused, hasRunningJob);
+        return IsReady(session, EffectiveHold(session, mode), OperatorGate.Of(mode).HoldsBack, hasRunningJob);
     }
 
     private static WorkerHold? EffectiveHold(WorkerSession session, WorkerMode mode)
@@ -114,13 +114,13 @@ public class WorkerRepository
         return WorkerReadiness.EffectiveHold(session.State?.Hold, mode, session.ProtocolVersion);
     }
 
-    private bool IsReady(WorkerSession session, WorkerHold? hold, bool paused, bool hasRunningJob)
+    private bool IsReady(WorkerSession session, WorkerHold? hold, bool heldByOperator, bool hasRunningJob)
     {
-        return WorkerReadiness.IsReady(session, hold, _sessions.DiagnosticOwed(session.WorkerId), paused, hasRunningJob, _bundles.CurrentHash);
+        return WorkerReadiness.IsReady(session, hold, _sessions.DiagnosticOwed(session.WorkerId), heldByOperator, hasRunningJob, _bundles.CurrentHash);
     }
 
     /// <summary>A connected worker as of one read of the sessions and the database: everything readiness and availability are decided from. Rank is its priority's.</summary>
-    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, bool Paused, bool Busy, WorkerHold? Hold);
+    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, OperatorGate Gate, bool Busy, WorkerHold? Hold);
 
     /// <summary>Every worker with a session, read through the workers table so a revoked worker still holding a connection never appears.</summary>
     private async Task<IReadOnlyList<ConnectedWorker>> GetConnectedWorkersAsync()
@@ -145,20 +145,20 @@ public class WorkerRepository
             .Select(s =>
             {
                 var row = rows[s.WorkerId];
-                return new ConnectedWorker(s, row.Name, row.Rank, row.Mode == WorkerMode.Paused, row.Busy, EffectiveHold(s, row.Mode));
+                return new ConnectedWorker(s, row.Name, row.Rank, OperatorGate.Of(row.Mode), row.Busy, EffectiveHold(s, row.Mode));
             })
             .ToList();
     }
 
     private bool IsReady(ConnectedWorker w)
     {
-        return IsReady(w.Session, w.Hold, w.Paused, w.Busy);
+        return IsReady(w.Session, w.Hold, w.Gate.HoldsBack, w.Busy);
     }
 
-    /// <summary>Available as UnsatisfiableJobsReport defines it: connected, not paused or held, and either ready or running a job.</summary>
+    /// <summary>Available as UnsatisfiableJobsReport defines it: connected, not held back by its operator or itself, and either ready or running a job.</summary>
     private bool IsAvailable(ConnectedWorker w)
     {
-        return IsReady(w) || (w.Busy && !w.Paused && w.Hold == null);
+        return IsReady(w) || (w.Busy && !w.Gate.HoldsBack && w.Hold == null);
     }
 
     /// <summary>
@@ -187,7 +187,7 @@ public class WorkerRepository
             .Where(w => w.Id == workerId)
             .Select(w => new { w.Mode, w.Priority!.Rank })
             .FirstOrDefaultAsync();
-        if (row == null || !WorkerReadiness.IsReadyOnceIdle(session, EffectiveHold(session, row.Mode), _sessions.DiagnosticOwed(workerId), row.Mode == WorkerMode.Paused, _bundles.CurrentHash))
+        if (row == null || !WorkerReadiness.IsReadyOnceIdle(session, EffectiveHold(session, row.Mode), _sessions.DiagnosticOwed(workerId), OperatorGate.Of(row.Mode).HoldsBack, _bundles.CurrentHash))
         {
             return null;
         }
@@ -227,7 +227,7 @@ public class WorkerRepository
         var connected = await GetConnectedWorkersAsync();
         return new WorkerAvailability(
             connected.Where(IsAvailable).Select(w => new AvailableWorker(w.Session.WorkerId, w.Rank)).ToList(),
-            HeldBackOnly(connected.Where(w => w.Paused)),
+            HeldBackOnly(connected.Where(w => w.Gate.Paused)),
             HeldBackOnly(connected.Where(w => w.Hold == WorkerHold.InUse)),
             connected.Count);
     }
@@ -236,7 +236,7 @@ public class WorkerRepository
     private IReadOnlyList<HeldBackWorker> HeldBackOnly(IEnumerable<ConnectedWorker> workers)
     {
         return workers
-            .Where(w => IsAvailable(w with { Paused = false, Hold = w.Hold == WorkerHold.InUse ? null : w.Hold }))
+            .Where(w => IsAvailable(w with { Gate = w.Gate with { Paused = false }, Hold = w.Hold == WorkerHold.InUse ? null : w.Hold }))
             .OrderBy(w => w.Name)
             .Select(w => new HeldBackWorker(w.Name, w.Rank))
             .ToList();
@@ -256,7 +256,7 @@ public class WorkerRepository
         {
             var session = _sessions.ByWorker(w.Id);
             var lastSeen = new DateTimeOffset(DateTime.SpecifyKind(w.LastSeen, DateTimeKind.Utc));
-            return new Wake.WakeWorker(w.Id, w.Name, w.Rank, w.Mode == WorkerMode.Paused, w.WakeMacAddress, lastSeen, session != null, session != null && IsReadyInMode(session, w.Mode, w.Busy), w.Busy);
+            return new Wake.WakeWorker(w.Id, w.Name, w.Rank, OperatorGate.Of(w.Mode), w.WakeMacAddress, lastSeen, session != null, session != null && IsReadyInMode(session, w.Mode, w.Busy), w.Busy);
         }).ToList();
     }
 

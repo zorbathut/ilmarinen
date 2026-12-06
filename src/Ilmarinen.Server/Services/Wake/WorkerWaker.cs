@@ -181,7 +181,7 @@ public sealed class WorkerWaker
         var sleepers = (await _workers.GetWakeWorkersAsync()).Where(w => !w.Connected).ToList();
         return (
             sleepers.Where(w => WakePlan.IsWakeable(w, state)).ToList(),
-            sleepers.Where(w => state.FailedAt.ContainsKey(w.Id) && !w.Paused && w.Mac != null).OrderBy(w => w.Name).ToList());
+            sleepers.Where(w => state.FailedAt.ContainsKey(w.Id) && !w.Gate.Paused && w.Mac != null).OrderBy(w => w.Name).ToList());
     }
 
     private async Task SendAsync(IEnumerable<WakeWorker> workers, CancellationToken ct)

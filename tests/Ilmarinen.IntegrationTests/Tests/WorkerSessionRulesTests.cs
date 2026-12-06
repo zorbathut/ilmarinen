@@ -66,7 +66,7 @@ public class WorkerSessionRulesTests
             Assert.That(Ready(Session(Idle(DiagnosticStatus.Unhealthy))), Is.False, "unhealthy");
             Assert.That(Ready(Session(Idle(null))), Is.False, "no verdict yet");
             Assert.That(Ready(Session(ready), diagnosticOwed: true), Is.False, "a diagnostic owed");
-            Assert.That(Ready(Session(ready), paused: true), Is.False, "paused by an operator");
+            Assert.That(Ready(Session(ready), heldByOperator: true), Is.False, "held by its operator");
             Assert.That(Ready(Session(ready), hasRunningJob: true), Is.False, "a job Running for it");
             Assert.That(Ready(Session(ready, bundleHash: "OLD"), serverBundleHash: "NEW"), Is.False, "a stale bundle");
             Assert.That(Ready(Session(ready with { Hold = WorkerHold.InUse })), Is.False, "a hold");
@@ -80,9 +80,9 @@ public class WorkerSessionRulesTests
         Assert.That(Ready(Session(Idle(DiagnosticStatus.Healthy)), serverBundleHash: "NEW"), Is.True, "a classic worker reports no bundle and is never stale");
     }
 
-    private static bool Ready(WorkerSession session, bool diagnosticOwed = false, bool paused = false, bool hasRunningJob = false, string? serverBundleHash = null)
+    private static bool Ready(WorkerSession session, bool diagnosticOwed = false, bool heldByOperator = false, bool hasRunningJob = false, string? serverBundleHash = null)
     {
-        return WorkerReadiness.IsReady(session, session.State?.Hold, diagnosticOwed: diagnosticOwed, paused: paused, hasRunningJob: hasRunningJob, serverBundleHash: serverBundleHash);
+        return WorkerReadiness.IsReady(session, session.State?.Hold, diagnosticOwed: diagnosticOwed, heldByOperator: heldByOperator, hasRunningJob: hasRunningJob, serverBundleHash: serverBundleHash);
     }
 
     private static WorkerState Idle(DiagnosticStatus? diagnostic)

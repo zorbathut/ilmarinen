@@ -14,8 +14,8 @@ public sealed record WakeJob(Guid Id, int? MinWorkerRank, DateTimeOffset QueuedS
     }
 }
 
-/// <summary>A registered worker, as waking sees it, with the rank of its priority. <see cref="HasRunningJob"/>: the server has a job Running for it, which for a woken worker means it is back and has taken one.</summary>
-public sealed record WakeWorker(Guid Id, string Name, int Rank, bool Paused, string? Mac, DateTimeOffset LastSeen, bool Connected, bool Ready, bool HasRunningJob);
+/// <summary>A registered worker, as waking sees it, with the rank of its priority and what its operator's settings say. <see cref="HasRunningJob"/>: the server has a job Running for it, which for a woken worker means it is back and has taken one.</summary>
+public sealed record WakeWorker(Guid Id, string Name, int Rank, OperatorGate Gate, string? Mac, DateTimeOffset LastSeen, bool Connected, bool Ready, bool HasRunningJob);
 
 /// <summary>A wake in progress: the worker's host was sent a packet and hasn't yet come back ready.</summary>
 public sealed record WakeAttempt(Guid WorkerId, DateTimeOffset StartedAt, DateTimeOffset Deadline);
@@ -123,7 +123,7 @@ public static class WakePlan
     /// <summary>Whether a sleeping worker may count on being woken: it has an address, isn't paused, and its last wake didn't fail.</summary>
     public static bool IsWakeable(WakeWorker worker, WakeState state)
     {
-        return !worker.Connected && worker.Mac != null && !worker.Paused && !state.FailedAt.ContainsKey(worker.Id);
+        return !worker.Connected && worker.Mac != null && !worker.Gate.HoldsBack && !state.FailedAt.ContainsKey(worker.Id);
     }
 
     // Disconnected for longer than the server takes to notice a connection has died, so a worker that is only reconnecting (or a server restarting) isn't mistaken for one asleep.
@@ -131,7 +131,7 @@ public static class WakePlan
     {
         return !worker.Connected
             && worker.Mac != null
-            && !worker.Paused
+            && !worker.Gate.HoldsBack
             && !attempts.ContainsKey(worker.Id)
             && !(failed.TryGetValue(worker.Id, out var at) && now - at < settings.Backoff)
             && now - worker.LastSeen > settings.DisconnectedDelay;

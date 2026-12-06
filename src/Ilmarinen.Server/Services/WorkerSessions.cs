@@ -72,15 +72,16 @@ public static class WorkerReadiness
     }
 
     /// <param name="hold">The hold to judge it by: normally the one in its state, but the stuck report asks whether it would be ready without it.</param>
-    public static bool IsReady(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool paused, bool hasRunningJob, string? serverBundleHash)
+    /// <param name="heldByOperator">Its operator's settings hold it back (<see cref="OperatorGate.HoldsBack"/>).</param>
+    public static bool IsReady(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool heldByOperator, bool hasRunningJob, string? serverBundleHash)
     {
         return session.State is { Activity: WorkerActivity.Idle }
             && !hasRunningJob
-            && IsReadyOnceIdle(session, hold, diagnosticOwed, paused, serverBundleHash);
+            && IsReadyOnceIdle(session, hold, diagnosticOwed, heldByOperator, serverBundleHash);
     }
 
     /// <summary>Whether the worker would be ready once the job it is running is over: everything readiness asks but that.</summary>
-    public static bool IsReadyOnceIdle(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool paused, string? serverBundleHash)
+    public static bool IsReadyOnceIdle(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool heldByOperator, string? serverBundleHash)
     {
         return session.Resumed
             && session.State is { DiagnosticStatus: { } diagnostic }
@@ -88,7 +89,7 @@ public static class WorkerReadiness
             && DiagnosticStatusPolicy.CanAcceptJobs(diagnostic)
             && !HasStaleBundle(session, serverBundleHash)
             && !diagnosticOwed
-            && !paused;
+            && !heldByOperator;
     }
 
     /// <summary>A launcher-run worker on a different bundle from the one this server serves is about to exit for an update; it must not be handed work. Classic workers report no bundle and are never stale.</summary>
