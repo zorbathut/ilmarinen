@@ -270,15 +270,29 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Sets what a worker does about new jobs; any mode but Paused dispatches, since the worker may be ready for a job that is waiting. A paused worker is sent no new jobs, connected or not; what it is running carries on. Returns false if the worker doesn't exist.
+    /// Sets what a worker does about new jobs, and in PuntWhileInUse about the one it runs, punting that now if someone is at the machine; any mode but Paused dispatches, since the worker may be ready for a job that is waiting. A paused worker is sent no new jobs, connected or not; what it is running carries on. Returns false if the worker doesn't exist.
     /// </summary>
     public async Task<bool> SetWorkerModeAsync(Guid workerId, WorkerMode mode)
     {
         using var scope = _scopeFactory.CreateScope();
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
-        // Under the dispatch lock, so once the change returns no dispatch can still be acting on the old mode: none sends a paused worker a job, nor tells a worker set back to Normal to take one while in use.
-        var updated = await UnderDispatchLockAsync(() => workers.SetModeAsync(workerId, mode));
+        // Under the dispatch lock, so once the change returns no dispatch can still be acting on the old mode: none sends a paused worker a job, nor tells a worker set back to Normal to take one while in use. Under the worker's lock too, taken inside the dispatch lock as dispatch takes it, so the mode and a punt on it change together.
+        var updated = await UnderDispatchLockAsync(async () =>
+        {
+            using (await _sessions.LockAsync(workerId))
+            {
+                if (!await workers.SetModeAsync(workerId, mode))
+                {
+                    return false;
+                }
+                if (_sessions.ByWorker(workerId) is { } session)
+                {
+                    SendCancels(workerId, await PuntIfInUseUnderLockAsync(session));
+                }
+                return true;
+            }
+        });
 
         if (!updated)
         {
@@ -726,7 +740,7 @@ public class JobScheduler
         }
     }
 
-    /// <summary>Marks a run punted, and says so in its log, if it is still the run that started at <paramref name="startedAt"/> and isn't punted already. Stopping it is the caller's. Caller holds the worker's lock. <paramref name="by"/> finishes "Punted ..." in the log.</summary>
+    /// <summary>Marks a run punted, and says so in its log, if it is still the run that started at <paramref name="startedAt"/> and isn't punted already. Stopping it is the caller's: by CancelJob, or in Resume's AbortAssignments. Caller holds the worker's lock. <paramref name="by"/> finishes "Punted ..." in the log.</summary>
     private async Task<PuntRequestResult> RequestPuntUnderLockAsync(JobRepository jobs, Guid workerId, string workerName, Guid jobId, DateTime startedAt, string by)
     {
         var result = await jobs.TryRequestPuntAsync(jobId, workerId, startedAt);
@@ -740,6 +754,61 @@ public class JobScheduler
         _logger.LogInformation("Punting job {JobId} from worker {WorkerId}: punted {By}", jobId, workerId, by);
         _uiEvents.NotifyJobsChanged();
         return result;
+    }
+
+    /// <summary>
+    /// Punts the job a worker is running if its mode says to while someone uses its machine and someone is (<see cref="WorkerReadiness.PuntsRunningJob"/>), and returns the runs it punted, for the caller to stop: by <see cref="SendCancels"/>, or in Resume's AbortAssignments. Caller holds the worker's lock, under which it changed what the rule reads (the worker's state, or its mode), so the decision and the change are one step. Called wherever that can become true; see CLAUDE.md "Punting while in use". Not forecast: while someone is at the machine the worker won't be ready, so the job can't come straight back to it.
+    /// </summary>
+    public async Task<IReadOnlyList<RunningAssignment>> PuntIfInUseUnderLockAsync(WorkerSession session)
+    {
+        // The rule for that mode, on what the worker last said: a report from a worker nobody is using costs nothing. The stored mode decides below.
+        if (!WorkerReadiness.PuntsRunningJob(session.State, WorkerMode.PuntWhileInUse))
+        {
+            return [];
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
+        var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        if (await workers.GetModeAsync(session.WorkerId) is not { } mode || !WorkerReadiness.PuntsRunningJob(session.State, mode))
+        {
+            return [];
+        }
+
+        var punted = new List<RunningAssignment>();
+        string? name = null;
+        foreach (var run in await jobs.GetRunningAssignmentsAsync(session.WorkerId))
+        {
+            if (run.PuntPending)
+            {
+                continue;
+            }
+            if (run.StartedAt is not { } startedAt)
+            {
+                _logger.LogError("Job {JobId} is Running for worker {WorkerId} with no start time, so it can't be punted though someone is using the machine", run.JobId, session.WorkerId);
+                continue;
+            }
+
+            name ??= await workers.GetNameAsync(session.WorkerId) ?? session.WorkerId.ToString();
+            // Under the worker's lock the run can't have ended or been punted since it was read.
+            var result = await RequestPuntUnderLockAsync(jobs, session.WorkerId, name, run.JobId, startedAt, $"automatically, as someone is using {name}'s machine,");
+            if (result != PuntRequestResult.Requested)
+            {
+                _logger.LogError("Punting job {JobId} on worker {WorkerId}, which someone is using, was answered {Result} under the worker's lock", run.JobId, session.WorkerId, result);
+                continue;
+            }
+            punted.Add(run);
+        }
+        return punted;
+    }
+
+    /// <summary>Tells the worker to stop the punted runs (<see cref="PuntIfInUseUnderLockAsync"/>); sent once, as a punt's cancel is.</summary>
+    public void SendCancels(Guid workerId, IReadOnlyList<RunningAssignment> punted)
+    {
+        foreach (var run in punted)
+        {
+            SendCancel(workerId, run.JobId);
+        }
     }
 
     /// <summary>Where the job would go if it were punted now (<see cref="PuntPlan"/>): a snapshot, taken without locks, like <see cref="GetQueueEstimateAsync"/>. For a job that isn't running, where it would go from the queue.</summary>

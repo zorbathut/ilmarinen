@@ -301,6 +301,14 @@ public class WorkerRepository
         return rows > 0;
     }
 
+    /// <summary>The worker's stored mode; null if there is no such worker.</summary>
+    public async Task<WorkerMode?> GetModeAsync(Guid workerId)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+        return await db.Workers.Where(w => w.Id == workerId).Select(w => (WorkerMode?)w.Mode).FirstOrDefaultAsync();
+    }
+
     /// <summary>
     /// Writes the stored mode and nothing else. To set a worker's mode use JobScheduler.SetWorkerModeAsync, which keeps the write from racing a dispatch and dispatches afterwards.
     /// </summary>

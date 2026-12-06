@@ -532,7 +532,7 @@ public class JobRepository
     {
         return await _db.Jobs
             .Where(j => j.WorkerId == workerId && j.Status == JobStatus.Running)
-            .Select(j => new RunningAssignment(j.Id, j.AssignmentId, j.WorkerInstanceId, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId))
+            .Select(j => new RunningAssignment(j.Id, j.AssignmentId, j.WorkerInstanceId, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId))
             .ToListAsync();
     }
 
@@ -951,8 +951,8 @@ public enum JobCursorDirection
 /// <summary>Where a window of a job list sits: just older (Before) or just newer (After) than one job.</summary>
 public sealed record JobCursor(JobCursorDirection Direction, Guid JobId);
 
-/// <summary>A job Running for a worker; PuntPending when an operator has punted this run (<see cref="JobRepository.TryRequestPuntAsync"/>).</summary>
-public record RunningAssignment(Guid JobId, Guid? AssignmentId, Guid? WorkerInstanceId, bool PuntPending);
+/// <summary>A job Running for a worker, with when this run started; PuntPending when this run has been punted (<see cref="JobRepository.TryRequestPuntAsync"/>).</summary>
+public record RunningAssignment(Guid JobId, Guid? AssignmentId, Guid? WorkerInstanceId, DateTime? StartedAt, bool PuntPending);
 
 /// <summary>What a request to punt a run found.</summary>
 public enum PuntRequestResult

@@ -27,6 +27,7 @@ public class TrayStateTests
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, Mode = WorkerMode.Paused }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, OffSchedule = true }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.InUse }),
+            Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.InUse, Mode = WorkerMode.PuntWhileInUse }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.Sleeping }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, EffectiveHold = WorkerHold.ShuttingDown }),
             Found(new WorkerStatusInfo { Id = Guid.Empty, Name = "w", IsConnected = true, RunningJobIds = [job.Id] }, job),

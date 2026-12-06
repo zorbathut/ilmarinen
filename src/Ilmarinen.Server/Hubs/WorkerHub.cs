@@ -257,6 +257,10 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
             }
 
             session.State = state;
+
+            // Someone at the machine of a worker set to punt while in use: its run stops along with whatever else this answer aborts.
+            abort.AddRange((await scheduler.PuntIfInUseUnderLockAsync(session)).Select(run => run.AssignmentId!.Value));
+
             if (resume.DiskSpace is { } diskSpace)
             {
                 scope.ServiceProvider.GetRequiredService<WorkerRepository>().SetDiskSpace(session.WorkerId, diskSpace);
@@ -308,6 +312,7 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
 
             session.State = state;
             scope.ServiceProvider.GetRequiredService<WorkspaceDeletionService>().SendFreed(session.WorkerId);
+            scheduler.SendCancels(session.WorkerId, await scheduler.PuntIfInUseUnderLockAsync(session));
 
             // A diagnostic that has started is the one that was owed: the worker runs a fresh one for every request, even one that arrived mid-diagnostic, and readiness still waits for its verdict.
             if (state.Activity == WorkerActivity.RunningDiagnostic && _sessions.DiagnosticOwed(session.WorkerId))

@@ -71,6 +71,12 @@ public static class WorkerReadiness
         return hold == WorkerHold.InUse && mode == WorkerMode.EvenWhileInUse && protocolVersion >= TakesJobsWhileInUseFromVersion ? null : hold;
     }
 
+    /// <summary>Whether the job a worker is running is to be punted now: its mode says to punt while someone uses its machine, and someone is. The server enforces it (JobScheduler.PuntIfInUseUnderLockAsync); see CLAUDE.md "Punting while in use".</summary>
+    public static bool PuntsRunningJob(WorkerState? state, WorkerMode mode)
+    {
+        return mode == WorkerMode.PuntWhileInUse && state is { Activity: WorkerActivity.RunningJob, Hold: WorkerHold.InUse };
+    }
+
     /// <param name="hold">The hold to judge it by: normally the one in its state, but the stuck report asks whether it would be ready without it.</param>
     /// <param name="heldByOperator">Its operator's settings hold it back: paused, or its schedule closed (<see cref="OperatorGate.HoldsBack"/>).</param>
     public static bool IsReady(WorkerSession session, WorkerHold? hold, bool diagnosticOwed, bool heldByOperator, bool hasRunningJob, string? serverBundleHash)

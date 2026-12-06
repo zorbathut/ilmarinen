@@ -400,6 +400,19 @@ An operator can give a worker a weekly schedule on its page. Outside the schedul
 - **When the window opens.** `WorkerScheduleService` ticks on each whole minute and dispatches when it finds a window opened, because a window opening sends no message. It dispatches only then, so it can't hide a missing event dispatch elsewhere. Waking reads the gate each round, so it wakes a sleeper whose window has opened.
 - **An unreadable stored schedule** (its zone gone from tzdata) counts as closed for good, and is logged once.
 
+### Punting while in use
+
+In `WorkerMode.PuntWhileInUse` a worker takes no new jobs while someone is using its machine, as in Normal. The server also punts the job it is running the moment it reports the `InUse` hold. The worker never learns of the mode.
+
+- **The rule** is `WorkerReadiness.PuntsRunningJob`, enforced by `JobScheduler.PuntIfInUseUnderLockAsync`. It is an invariant checked wherever it can become true, under the worker's lock that the change itself is made under, so decision and change are one step:
+  - in `ReportState`, which sends the cancel;
+  - in `Resume`, which stops the run through the answer's `AbortAssignments` rather than a cancel racing it;
+  - in `SetWorkerModeAsync`, which takes the worker's lock inside the dispatch lock, as dispatch does.
+
+  **Any new way to change a worker's mode or learn its hold must call it too, under the worker's lock.**
+- **An autopunt is an ordinary punt.** Only the job log says it was automatic. Nothing forecasts it: while someone is at the machine the worker isn't ready, so the job can't come straight back to it. It punts even when no other worker can take the job: the job waits, and restarts from scratch here once the user leaves, with no cap on how often. The protocol model (`spec/`) leaves this out: its punts are bounded.
+- **A wedge alert may follow** when only this worker qualifies for the punted job, as it can for any Normal-mode worker in use.
+
 ### Worker Self-Update (launcher mode)
 
 The server can serve a zipped worker publish output (baked into its image; `ServerConfig.WorkerBundlePath`) at `GET /hub/workers/bundle/manifest` and `/download` on the worker port. The manifest is a frozen JSON contract carrying the bundle's SHA-256 and an ECDSA signature that the launcher verifies with the server public key inside `ILMARINEN_WORKER_KEY`. Workers launched by `Ilmarinen.WorkerLauncher` (env `ILMARINEN_BUNDLE_HASH`) report their bundle hash at auth and drain when it is stale — once idle with every outcome acknowledged — exiting with `WorkerExitCodes.UpdateRequired` so the launcher relaunches them from the current bundle. Classic workers (no bundle hash) are unaffected; the mode is opt-in per host.

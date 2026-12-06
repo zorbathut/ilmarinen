@@ -162,6 +162,7 @@ public class TrayState
         }
         var held = status.EffectiveHold switch
         {
+            WorkerHold.InUse when status.Mode == WorkerMode.PuntWhileInUse => ", takes no jobs, and gives up any it is running, while the machine is in use",
             WorkerHold.InUse => ", takes no jobs while the machine is in use",
             WorkerHold.Sleeping => ", going to sleep",
             WorkerHold.ShuttingDown => ", shutting down",
