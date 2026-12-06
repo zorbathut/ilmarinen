@@ -81,11 +81,73 @@ public class PipelineRunnerTeardownTests
             // The step container is killed on cancel, so the shell that would have stopped the service died with it.
             Assert.That(await ServiceContainersAsync(serviceName), Is.Empty, "a cancelled step's services must not outlive the job");
             Assert.That(await NetworkExistsAsync(runner.NetworkName!), Is.False, "nothing left on the network means the network goes too");
+            Assert.That(await ContainersOnNetworkAsync(runner.NetworkName!), Is.Empty, "nothing the step started may outlive the job, started or not");
         }
         finally
         {
             Directory.Delete(workDir, recursive: true);
         }
+    }
+
+    // What a step's docker run leaves when the step is killed between creating its container and starting it: not on the network's endpoint list, so only the network filter finds it.
+    [Test]
+    public async Task RunAsync_AContainerThatNeverStarted_IsGoneAfterTheRun()
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), $"ilmarinen-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+
+        try
+        {
+            var scriptPath = Path.Combine(workDir, "wait.csx");
+            await File.WriteAllTextAsync(scriptPath, """
+                Step("wait")
+                    .Image("alpine:latest")
+                    .Run(async ctx => {
+                        await ctx.Shell("touch /workspace/started; while [ ! -f /workspace/go ]; do sleep 0.1; done");
+                    });
+                """);
+
+            var scriptResult = await PipelineScript.LoadAsync(scriptPath);
+            using var runner = new PipelineRunner(workDir: workDir);
+            var run = runner.RunAsync(scriptResult.Steps);
+
+            var deadline = DateTime.UtcNow + Cap;
+            while (!File.Exists(Path.Combine(workDir, "started")))
+            {
+                Assert.That(run.IsCompleted, Is.False, "the step should be waiting");
+                Assert.That(DateTime.UtcNow, Is.LessThan(deadline), "the step never started");
+                await Task.Delay(100);
+            }
+
+            using var client = DockerClientFactory.Create();
+            await client.Containers.CreateContainerAsync(new CreateContainerParameters
+            {
+                Image = "alpine:latest",
+                Cmd = ["sleep", "300"],
+                HostConfig = new HostConfig { NetworkMode = runner.NetworkName }
+            });
+            await File.WriteAllTextAsync(Path.Combine(workDir, "go"), "");
+            Assert.That(await run.WaitAsync(Cap), Is.True);
+
+            Assert.That(await ContainersOnNetworkAsync(runner.NetworkName!), Is.Empty);
+        }
+        finally
+        {
+            Directory.Delete(workDir, recursive: true);
+        }
+    }
+
+    private static async Task<IList<ContainerListResponse>> ContainersOnNetworkAsync(string name)
+    {
+        using var client = DockerClientFactory.Create();
+        return await client.Containers.ListContainersAsync(new ContainersListParameters
+        {
+            All = true,
+            Filters = new Dictionary<string, IDictionary<string, bool>>
+            {
+                ["network"] = new Dictionary<string, bool> { [name] = true }
+            }
+        });
     }
 
     private static async Task<bool> NetworkExistsAsync(string name)

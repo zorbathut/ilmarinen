@@ -496,30 +496,37 @@ public class PipelineRunner : IDisposable
     }
 
     /// <summary>
-    /// Clears out whatever is still attached to the job's network. A step that was cancelled never got to stop the services and nested containers it started — the shell that would have done it died with the step container — and they would otherwise outlive the job and keep its network undeletable.
+    /// Clears out whatever the job left on its network. A step that was cancelled never got to stop the services and nested containers it started — the shell that would have done it died with the step container — and they would otherwise outlive the job. Found with the network filter rather than the network's endpoints, which list only running containers: a docker run the cancel cut short between creating its container and starting it leaves one that never started, and one that exited stays too.
     /// </summary>
     private async Task RemoveContainersLeftOnNetworkAsync(string name)
     {
         try
         {
-            var network = await _client.Networks.InspectNetworkAsync(name);
+            var containers = await _client.Containers.ListContainersAsync(new ContainersListParameters
+            {
+                All = true,
+                Filters = new Dictionary<string, IDictionary<string, bool>>
+                {
+                    ["network"] = new Dictionary<string, bool> { [name] = true }
+                }
+            });
 
-            foreach (var container in network.Containers)
+            foreach (var container in containers)
             {
                 // The worker's own container attaches itself in Docker-in-Docker; it outlives the job by definition, and the disconnect above should already have taken it off.
-                if (container.Key == _workerContainerId)
+                if (_workerContainerId != null && container.ID.StartsWith(_workerContainerId, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
                 try
                 {
-                    await _client.Containers.RemoveContainerAsync(container.Key,
+                    await _client.Containers.RemoveContainerAsync(container.ID,
                         new ContainerRemoveParameters { Force = true, RemoveVolumes = true });
                 }
                 catch (Exception ex)
                 {
-                    WriteInfo($"Warning: failed to remove container {container.Key[..12]} left on network {name}: {ex.Message}");
+                    WriteInfo($"Warning: failed to remove container {container.ID[..12]} left on network {name}: {ex.Message}");
                 }
             }
         }
