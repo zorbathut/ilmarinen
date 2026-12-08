@@ -1,5 +1,4 @@
 @page "/"
-@using Ilmarinen.Protocol.Responses
 @using Ilmarinen.Server.Services
 @using Microsoft.Extensions.DependencyInjection
 @using Microsoft.Extensions.Logging
@@ -46,12 +45,12 @@
 
 <div class="card">
     <h2 class="card-title" style="font-size: 1.25rem; margin-bottom: 1rem;">Recent Jobs</h2>
-    <JobTable Items="recentJobs" StorageKey="dashboard-jobs" Defaults="JobColumns" Sortable="false" />
+    <JobHistory Filter="AllJobs" StorageKey="dashboard-jobs" Defaults="JobColumns" />
 </div>
 
 @code {
     private DashboardStats? stats;
-    private IReadOnlyList<JobInfo>? recentJobs;
+    private static readonly JobListFilter AllJobs = new();
     private static readonly IReadOnlyList<string> JobColumns = ["id", "status", "repository", "ref", "script", "created", "worker"];
 
     protected override async Task OnInitializedAsync()
@@ -83,7 +82,6 @@
         using var scope = ScopeFactory.CreateScope();
         var dashboard = scope.ServiceProvider.GetRequiredService<DashboardService>();
         stats = await dashboard.GetStatsAsync();
-        recentJobs = (await scope.ServiceProvider.GetRequiredService<JobRepository>().GetNewestAsync(new JobListFilter(), 10)).Jobs;
     }
 
     public void Dispose()
