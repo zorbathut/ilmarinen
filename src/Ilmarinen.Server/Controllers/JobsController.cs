@@ -619,7 +619,7 @@ public class JobsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<ActionResult> CancelJob(Guid id)
     {
-        var cancelled = await _scheduler.CancelJobAsync(id);
+        var cancelled = await _scheduler.CancelJobAsync(id, "from the REST API");
         return cancelled ? Ok() : NotFound();
     }
 }

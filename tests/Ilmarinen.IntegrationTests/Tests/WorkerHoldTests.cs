@@ -246,7 +246,7 @@ public class WorkerHoldTests
             await Scheduler.SetWorkerModeAsync(worker.WorkerId, mode);
             var next = await Scheduler.EnqueueJobAsync(Submission());
             Assert.That(await JobStatusAsync(next), Is.EqualTo(JobStatus.Queued), mode.ToString());
-            await Scheduler.CancelJobAsync(next);
+            await Scheduler.CancelJobAsync(next, "from a test");
         }
     }
 

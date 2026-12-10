@@ -184,7 +184,7 @@ public class JobSchedulingTests
         var job3 = await scheduler.EnqueueJobAsync(Submission());
 
         // job2 is cancelled while it sits in the queue.
-        Assert.That(await scheduler.CancelJobAsync(job2), Is.True);
+        Assert.That(await scheduler.CancelJobAsync(job2, "from a test"), Is.True);
 
         // The worker frees up; the dispatcher must skip the cancelled job2 and hand job3 to the worker.
         await scheduler.CompleteJobAsync(job1, JobStatus.Success);

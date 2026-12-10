@@ -336,7 +336,7 @@ else
     {
         if (Guid.TryParse(Id, out var ulid))
         {
-            await Scheduler.CancelJobAsync(ulid);
+            await Scheduler.CancelJobAsync(ulid, "from the web UI");
         }
     }
 

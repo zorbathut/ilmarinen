@@ -198,7 +198,7 @@ public class DiskRoomTests
         Assert.That((await ViewAsync(paused.WorkerId)).NoRoom, Is.Null, "paused");
         Assert.That((await ViewAsync(small.WorkerId)).NoRoom, Is.Null, "29 GB however it is cleared");
 
-        await Scheduler.CancelJobAsync(anyWorker);
+        await Scheduler.CancelJobAsync(anyWorker, "from a test");
         var low = await FullWorkerAsync("low-full", freeGb: 10);
         await EnqueueAsync("big.csx", StandardPriority.High);
         Assert.That((await ViewAsync(low.WorkerId)).NoRoom, Is.Null, "the job wants a higher priority than it has");

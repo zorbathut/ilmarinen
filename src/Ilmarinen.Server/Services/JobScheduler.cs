@@ -622,9 +622,9 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Cancels a job, telling the worker it is assigned to, if any. For an assigned job the whole step runs under that worker's lock, like every other change to a worker's jobs: the CancelJob is queued after any AssignJob for the job, and a Resume can't decide about the job halfway through. Dispatches afterwards, since the worker may now be free.
+    /// Cancels a job, telling the worker it is assigned to, if any. For an assigned job the whole step runs under that worker's lock, like every other change to a worker's jobs: the CancelJob is queued after any AssignJob for the job, and a Resume can't decide about the job halfway through. Dispatches afterwards, since the worker may now be free. <paramref name="by"/> finishes "Cancelled ..." in the log, saying where the request came from.
     /// </summary>
-    public async Task<bool> CancelJobAsync(Guid jobId)
+    public async Task<bool> CancelJobAsync(Guid jobId, string by)
     {
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
@@ -635,7 +635,7 @@ public class JobScheduler
             var owner = await jobs.GetAssignedWorkerAsync(jobId);
             if (owner == null)
             {
-                cancelled = await CancelUnderLockAsync(scope, jobs, jobId, owner: null);
+                cancelled = await CancelUnderLockAsync(scope, jobs, jobId, owner: null, by);
                 // Assigned between the read and the cancel: its worker still has to hear about it.
                 if (cancelled && await jobs.GetAssignedWorkerAsync(jobId) is { } assignedMeanwhile)
                 {
@@ -655,7 +655,7 @@ public class JobScheduler
                     continue;
                 }
 
-                cancelled = await CancelUnderLockAsync(scope, jobs, jobId, owner);
+                cancelled = await CancelUnderLockAsync(scope, jobs, jobId, owner, by);
             }
             break;
         }
@@ -667,15 +667,30 @@ public class JobScheduler
         return cancelled;
     }
 
-    private async Task<bool> CancelUnderLockAsync(IServiceScope scope, JobRepository jobs, Guid jobId, Guid? owner)
+    private async Task<bool> CancelUnderLockAsync(IServiceScope scope, JobRepository jobs, Guid jobId, Guid? owner, string by)
     {
-        // The same ordering as CompleteJobAsync, for the same reason.
-        await _logStream.FlushJobAsync(jobId);
-
-        if (!await jobs.TryCancelAsync(jobId))
+        // The line goes in before the status turns terminal (writing it persists the buffered tail too), where a reader stopping at a terminal status plus an empty read still sees it. Deciding under the log lock means two cancels at once on a queued job, which no worker's lock serializes, write one line between them. A server-decided failure that doesn't go through the log lock (dispatch's, for a token it can't decrypt) can still land between the check and the cancel, so that case says so after the line.
+        var cancelled = await _logStream.WithServerLogAsync(jobId, async log =>
         {
+            if (await jobs.GetLogRunAsync(jobId) is not { } run || run.Status is JobStatus.Success or JobStatus.Failed or JobStatus.Cancelled)
+            {
+                return false;
+            }
+            await log.WriteLineAsync(await log.NextSequenceAsync(), $"Cancelled {by} at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC.");
+            if (!await jobs.TryCancelAsync(jobId))
+            {
+                await log.WriteLineAsync(await log.NextSequenceAsync(), "The job had finished just before, so the cancel changed nothing.");
+                return false;
+            }
+            return true;
+        });
+        if (!cancelled)
+        {
+            // Nothing more will be written for a job that's gone or over: drop the log state the check loaded.
+            await _logStream.FlushAsync(jobId);
             return false;
         }
+        _logger.LogInformation("Cancelled job {JobId} {By}", jobId, by);
 
         // TryCancelAsync just made the job terminal, so the completion signal fires here; the worker's own later outcome takes effect only if it is a real Success or Failed, which overrides the cancel.
         await EmitCompletionAsync(scope, jobId, JobStatus.Cancelled);
