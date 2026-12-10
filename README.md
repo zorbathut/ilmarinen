@@ -234,6 +234,10 @@ Each worker has a mode, set on the Workers page or its own page. *Paused* stops 
 
 Before punting, each shows where the job would go next. When nothing else would take it, so that it would come straight back to the same worker, the page warns and asks again, and the API and the CLI refuse unless told to go ahead (`force`, `--anyway`): that usually means something else needs fixing. `GET /api/jobs/{id}/punt` gives the same forecast. A punt names the run it is for by its start time, so one sent for a run that has since ended is refused (409) rather than stopping the next.
 
+### Cancelling a Job
+
+A job is cancelled from its page, by `DELETE /api/jobs/{id}`, or by interrupting the `ilmarinen` command that started it and is following it. The job's log says when it was cancelled and from where. For a request through the REST API, which is also where a punt from the CLI or the tray comes from, the log quotes the caller's `User-Agent` header: `Cancelled from the REST API ("ilmarinen-cli") at …`. The server can't check it, so it is the caller's own claim, not an identity. A script that calls the API should send a `User-Agent` naming itself and, if it may run in several places, where it runs, so its cancels can be traced back to it. A script following a job's log shouldn't cancel the job on its own errors, only when someone interrupts it: a follower that crashes would otherwise take a healthy job with it.
+
 ### Disk Space
 
 Each worker reports the free space on the filesystem holding its workspaces: when it connects, as each job ends, and every half minute. The Workers page shows it, and a worker's page also shows how much of the space in use is neither workspaces nor git mirrors ("other use"). For a containerized worker whose workspaces are a Docker volume, that includes Docker's images and build cache, which nothing here deletes.
