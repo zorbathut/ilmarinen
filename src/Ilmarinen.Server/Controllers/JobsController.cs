@@ -607,7 +607,7 @@ public class JobsController : ControllerBase
             return BadRequest("startedAt needs a time zone: pass the job's startedAt as GET /api/jobs/{id} gives it.");
         }
 
-        if (await _scheduler.PuntJobAsync(id, startedAt.Value, request.Force, "from the REST API") is not { } answer)
+        if (await _scheduler.PuntJobAsync(id, startedAt.Value, request.Force, RestCaller.Describe(Request)) is not { } answer)
         {
             return NotFound();
         }
@@ -619,7 +619,7 @@ public class JobsController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<ActionResult> CancelJob(Guid id)
     {
-        var cancelled = await _scheduler.CancelJobAsync(id, "from the REST API");
+        var cancelled = await _scheduler.CancelJobAsync(id, RestCaller.Describe(Request));
         return cancelled ? Ok() : NotFound();
     }
 }

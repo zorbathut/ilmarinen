@@ -14,7 +14,7 @@ using System;
 namespace Ilmarinen.IntegrationTests.Tests;
 
 /// <summary>
-/// A cancel says in the job's log where it came from, as a punt does, and only the cancel that actually ends the job says so.
+/// A cancel says in the job's log where it came from, as a punt does, quoting a REST caller's User-Agent, and only the cancel that actually ends the job says so.
 /// </summary>
 [TestFixture]
 [Category("Integration")]
@@ -35,6 +35,24 @@ public class CancelAttributionTests
     public async Task TearDown()
     {
         await _fixture.DisposeAsync();
+    }
+
+    [Test]
+    public async Task CancelJob_ViaRest_TheFeedSaysCancelledAndCarriesTheLine_QuotingTheUserAgent()
+    {
+        var jobId = await SubmitAsync();
+
+        using (var response = await DeleteAsync(jobId, TestUserAgent))
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        }
+
+        // A follower stops at a terminal status plus what that read gave it. Read after the DELETE has returned, this can't catch the line landing after the status, only its absence.
+        using var feed = await _fixture.HttpClient.GetAsync($"/api/jobs/{jobId}/logs/chunks?after=0");
+        Assert.That(feed.Headers.GetValues("X-Job-Status").Single(), Is.EqualTo(nameof(JobStatus.Cancelled)));
+        var body = await feed.Content.ReadAsStringAsync();
+        Assert.That(body, Does.Contain("[ilmarinen]"));
+        Assert.That(body, Does.Contain(TestUserAgent));
     }
 
     [Test]
