@@ -1,3 +1,4 @@
+using Ilmarinen.Cli;
 using Ilmarinen.IntegrationTests.Fixtures;
 using Ilmarinen.Protocol.Requests;
 using Ilmarinen.Protocol;
@@ -6,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http.Json;
 using System.Net.Http;
 using System.Net;
 using System.Threading.Tasks;
@@ -119,6 +121,25 @@ public class CancelAttributionTests
         Assert.That(lines[2], Does.Contain("[ilmarinen]"));
         Assert.That(lines[3], Does.Contain("run, torn down"));
         Assert.That((await _fixture.GetJobAsync(jobId)).Status, Is.EqualTo(JobStatus.Cancelled));
+    }
+
+    [Test]
+    public async Task PuntJob_FromTheCli_LogsTheCliAsTheCaller()
+    {
+        var worker = await DirectedWorker.ReadyAsync(_fixture, "punt-ua-worker", "conn-punt-ua");
+        var jobId = await SubmitAsync();
+        var assignment = (await worker.SentAsync()).Assignments.Last(a => a.Id == jobId).AssignmentId;
+        await worker.ReportAsync(worker.Running(jobId, assignment));
+        var startedAt = (await _fixture.GetJobAsync(jobId)).StartedAt!.Value;
+
+        using var http = CliHttp.Create(new Uri(_fixture.ServerUrl + "/"));
+        using (var response = await http.PostAsJsonAsync($"api/jobs/{jobId}/punt", new PuntRequest { StartedAt = startedAt, Force = true }))
+        {
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Accepted));
+        }
+
+        var lines = await ReadLogAsync(jobId);
+        Assert.That(lines.Any(l => l.Contains("[ilmarinen]") && l.Contains(CliHttp.UserAgent)), Is.True, string.Join("\n", lines));
     }
 
     private async Task<HttpResponseMessage> DeleteAsync(Guid jobId, string userAgent)

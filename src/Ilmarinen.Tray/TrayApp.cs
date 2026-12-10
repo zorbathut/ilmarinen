@@ -40,7 +40,10 @@ public class TrayApp : Application
         _options = options;
         _loggerFactory = LoggerFactory.Create(b => b.AddSimpleConsole(o => { o.SingleLine = true; o.TimestampFormat = "HH:mm:ss "; }));
         _logger = _loggerFactory.CreateLogger("ilmarinen-tray");
-        _api = new TrayApi(new HttpClient { Timeout = RequestTimeout }, options.Server);
+        var http = new HttpClient { Timeout = RequestTimeout };
+        // Names the tray to the server, so the punts it asks for say where they came from in the job's log.
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("ilmarinen-tray");
+        _api = new TrayApi(http, options.Server);
     }
 
     public override void OnFrameworkInitializationCompleted()

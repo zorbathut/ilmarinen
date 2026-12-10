@@ -189,7 +189,7 @@ internal class Commands
 
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
-        using var http = new HttpClient();
+        using var http = CliHttp.Create();
 
         var submission = new JobSubmission
         {
@@ -237,7 +237,7 @@ internal class Commands
 
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
-        using var http = new HttpClient();
+        using var http = CliHttp.Create();
 
         var trigger = new PipelineTrigger
         {
@@ -299,7 +299,7 @@ internal class Commands
     {
         var logUrl = $"{serverUrl}/api/jobs/{jobId}/logs/raw";
 
-        using var http = new HttpClient { BaseAddress = new Uri(serverUrl + "/") };
+        using var http = CliHttp.Create(new Uri(serverUrl + "/"));
 
         // Worker meta lines share stderr with the job's own, so a terminal shows them dimmed; a redirected stream gets the text untouched.
         var dimMeta = !Console.IsErrorRedirected;
@@ -440,7 +440,7 @@ internal class Commands
 
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
         var interrupted = contextAccessor.Current!.CancellationToken;
-        using var http = new HttpClient();
+        using var http = CliHttp.Create();
         try
         {
             var response = await http.PutAsJsonAsync($"{serverUrl}/api/drain", new DrainUpdate { Draining = !off }, interrupted);
@@ -517,7 +517,7 @@ internal class Commands
         }
 
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-        using var http = new HttpClient();
+        using var http = CliHttp.Create();
         try
         {
             var jobResponse = await http.GetAsync($"{serverUrl}/api/jobs/{id}");
@@ -595,7 +595,7 @@ internal class Commands
     {
         var jsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
-        using var http = new HttpClient();
+        using var http = CliHttp.Create();
         var response = await http.GetAsync($"{server}/api/jobs/{jobId}");
 
         if (!response.IsSuccessStatusCode)
