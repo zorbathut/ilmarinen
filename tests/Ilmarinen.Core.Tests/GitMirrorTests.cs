@@ -89,7 +89,7 @@ public class GitMirrorTests
     }
 
     [Test]
-    public void Sync_MirrorItCannotOpen_IsRebuiltWhenTheRemoteAnswers()
+    public void Sync_MirrorItCannotOpen_IsRebuilt()
     {
         var c1 = WriteAndCommit(_remoteDir, "file.txt", "v1");
         Sync();
@@ -296,6 +296,30 @@ public class GitMirrorTests
         Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, NullLogger.Instance, CancellationToken.None));
 
         Assert.That(File.Exists(marker), Is.False);
+    }
+
+    /// <summary>A killed fetch leaves locks that would fail the next one, and a half-received pack nothing else ever deletes.</summary>
+    [Test]
+    public void Sync_ClearsWhatAKilledFetchLeft()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        var c2 = WriteAndCommit(_remoteDir, "file.txt", "v2");
+        var leftovers = new[]
+        {
+            Path.Combine(MirrorPath(), "objects", "pack", "tmp_pack_x1y2z3"),
+            Path.Combine(MirrorPath(), "refs", "heads", "master.lock"),
+            Path.Combine(MirrorPath(), "packed-refs.lock"),
+        };
+        foreach (var leftover in leftovers)
+        {
+            File.WriteAllText(leftover, "");
+        }
+
+        Sync();
+
+        Assert.That(leftovers.Where(File.Exists), Is.Empty);
+        Assert.That(ResolveSha("master"), Is.EqualTo(c2));
     }
 
     /// <summary>MaxPacks bounds the mirror's growth by counting packs, which holds only while a fetch never explodes into loose objects.</summary>

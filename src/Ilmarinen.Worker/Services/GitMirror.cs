@@ -42,9 +42,9 @@ public static class GitMirror
     }
 
     /// <summary>
-    /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing or overgrown mirror is built afresh; one the fetch fails on is rebuilt only if the remote itself answers, since otherwise the remote is the problem and the mirror is kept.
+    /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing or overgrown mirror is built afresh. One the fetch fails on is rebuilt only if the remote answers and the mirror then fails its own check (<see cref="Verify"/>): otherwise the remote or the link to it is the problem, and a rebuild would only fetch everything over it again.
     /// </summary>
-    /// <exception cref="GitCommandException">Thrown if the fetch fails and the remote doesn't answer.</exception>
+    /// <exception cref="GitCommandException">Thrown if the fetch fails and the mirror isn't to blame.</exception>
     /// <exception cref="OperationCanceledException">Thrown if <paramref name="cancellationToken"/> was cancelled.</exception>
     public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, ILogger logger, CancellationToken cancellationToken)
     {
@@ -64,19 +64,31 @@ public static class GitMirror
             return path;
         }
 
+        ClearInterruptedFetch(path);
         try
         {
             Fetch(path, repoUrl, gitToken, cancellationToken);
         }
         catch (GitCommandException ex)
         {
+            // Asked first because it's cheap, and stops when cancelled; the check that follows reads every object, and can't be
             if (!RemoteAnswers(path, repoUrl, gitToken, cancellationToken))
             {
                 throw;
             }
 
-            logger.LogWarning(ex, "Fetching into the mirror of {RepoUrl} failed although the remote answers; rebuilding it", repoUrl);
-            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
+            try
+            {
+                Verify(path, ex);
+            }
+            catch (MirrorDamagedException damage)
+            {
+                logger.LogWarning(damage, "Fetching into the mirror of {RepoUrl} failed, and the mirror is damaged; rebuilding it", repoUrl);
+                Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
+                return path;
+            }
+
+            throw;
         }
 
         return path;
@@ -317,6 +329,30 @@ public static class GitMirror
         foreach (var leftover in Directory.GetDirectories(directory, $"{name}.tmp-*").Concat(Directory.GetDirectories(directory, $"{name}.old-*")))
         {
             DeleteDirectory(leftover);
+        }
+    }
+
+    /// <summary>
+    /// Removes what a fetch that was killed (cancelled, or stalled) leaves in the mirror: lock files that would fail the next fetch, and a half-received pack that nothing else would ever delete. Only one job at a time uses a worker's mirror, so any there now are leftovers.
+    /// </summary>
+    private static void ClearInterruptedFetch(string mirrorPath)
+    {
+        var leftovers = Directory.GetFiles(mirrorPath, "*.lock");
+        var refs = Path.Combine(mirrorPath, "refs");
+        if (Directory.Exists(refs))
+        {
+            leftovers = [.. leftovers, .. Directory.GetFiles(refs, "*.lock", SearchOption.AllDirectories)];
+        }
+
+        var packDir = Path.Combine(mirrorPath, "objects", "pack");
+        if (Directory.Exists(packDir))
+        {
+            leftovers = [.. leftovers, .. Directory.GetFiles(packDir, "tmp_*")];
+        }
+
+        foreach (var leftover in leftovers)
+        {
+            File.Delete(leftover);
         }
     }
 
