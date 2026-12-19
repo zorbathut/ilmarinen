@@ -292,6 +292,7 @@ Step("build")
 2. Server stores job in PostgreSQL, emits to job queue
 3. Worker receives job assignment via SignalR
 4. Worker fetches into its per-repo bare mirror (`<WorkspacePath>/.mirrors`), compiles the pipeline script straight from the pinned commit, clones the job checkout locally from the mirror (or updates the persistent workspace from it), and executes locally
+   - **The worker talks to git remotes only through the git command line** (`GitCli.RunRemote`); libgit2 only reads the mirror and clones from it locally. `WorkerNetworkConventionTests` checks this.
 5. Worker streams logs and status updates back via SignalR
 
 ### Agent Communication

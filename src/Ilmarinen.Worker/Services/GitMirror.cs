@@ -1,4 +1,3 @@
-using LibGit2Sharp.Handlers;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
 using System.IO;
@@ -11,6 +10,8 @@ namespace Ilmarinen.Worker.Services;
 
 /// <summary>
 /// A bare mirror of each repository the worker builds, kept under the workspace root so that each job fetches only what changed and job checkouts can be cloned from it locally.
+///
+/// Everything here that talks to the remote runs the git command line (<see cref="GitCli.RunRemote"/>); libgit2 only reads the mirror once it's here. See CLAUDE.md "Distributed Execution".
 /// </summary>
 public static class GitMirror
 {
@@ -20,7 +21,7 @@ public static class GitMirror
     private const string MirrorsDirectory = ".mirrors";
 
     /// <summary>
-    /// libgit2 can't repack, so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into.
+    /// The mirror is never repacked or garbage-collected (a repack could drop objects a job's hardlinked clone is reading), so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into.
     /// </summary>
     private const int MaxPacks = 64;
 
@@ -39,6 +40,7 @@ public static class GitMirror
     /// <summary>
     /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing or overgrown mirror is built afresh; one the fetch fails on is rebuilt only if the remote itself answers, since otherwise the remote is the problem and the mirror is kept.
     /// </summary>
+    /// <exception cref="GitCommandException">Thrown if the fetch fails and the remote doesn't answer.</exception>
     public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, ILogger logger)
     {
         var path = PathFor(workspaceRoot, repoUrl);
@@ -59,12 +61,11 @@ public static class GitMirror
 
         try
         {
-            using var repo = new Repository(path);
-            Fetch(repo, repoUrl, gitToken);
+            Fetch(path, repoUrl, gitToken);
         }
-        catch (LibGit2SharpException ex)
+        catch (GitCommandException ex)
         {
-            if (!RemoteAnswers(repoUrl, gitToken))
+            if (!RemoteAnswers(path, repoUrl, gitToken))
             {
                 throw;
             }
@@ -79,6 +80,7 @@ public static class GitMirror
     /// <summary>
     /// Replaces the mirror of <paramref name="repoUrl"/> with a fresh one from the remote. The new mirror is built beside the old one and swapped in only once it is complete, so a failure leaves the old mirror as it was.
     /// </summary>
+    /// <exception cref="GitCommandException">Thrown if the remote can't be fetched.</exception>
     public static void Rebuild(string workspaceRoot, string repoUrl, string? gitToken)
     {
         var path = PathFor(workspaceRoot, repoUrl);
@@ -88,9 +90,13 @@ public static class GitMirror
         var building = $"{path}.tmp-{Guid.NewGuid():N}";
         try
         {
-            using var repo = new Repository(Repository.Init(building, isBare: true));
-            Fetch(repo, repoUrl, gitToken);
-            PointHeadAtDefaultBranch(repo, gitToken);
+            Directory.CreateDirectory(building);
+            // SHA-1 and files refs, which are what libgit2 can read: the host's config could otherwise choose sha256 or reftable, but GitCli ignores it, and the object format is spelled out anyway
+            GitCli.Run(building, "init", "--quiet", "--bare", "--object-format=sha1");
+            // The default branch asked first, so a remote that fails to say doesn't throw away a whole fetch
+            var defaultBranch = DefaultBranch(building, repoUrl, gitToken);
+            Fetch(building, repoUrl, gitToken);
+            PointHeadAt(building, defaultBranch);
         }
         catch (Exception ex)
         {
@@ -209,31 +215,6 @@ public static class GitMirror
         return url;
     }
 
-    /// <summary>
-    /// Whether the remote lists its refs. When it doesn't, the fetch failed on the remote's side (unreachable, refusing the credentials, gone), so the caller's own error is the one to report.
-    /// </summary>
-    private static bool RemoteAnswers(string repoUrl, string? gitToken)
-    {
-        try
-        {
-            var credentials = Credentials(gitToken);
-            if (credentials == null)
-            {
-                Repository.ListRemoteReferences(repoUrl);
-            }
-            else
-            {
-                Repository.ListRemoteReferences(repoUrl, credentials);
-            }
-
-            return true;
-        }
-        catch (LibGit2SharpException)
-        {
-            return false;
-        }
-    }
-
     private static bool IsReachable(Repository mirror, Commit commit)
     {
         // Branches first: a pinned commit is nearly always on one, which ends the search early
@@ -250,57 +231,63 @@ public static class GitMirror
         return false;
     }
 
-    private static void Fetch(Repository repo, string repoUrl, string? gitToken)
+    /// <summary>
+    /// Fetches the remote's branches and tags into the mirror as its own, following forced moves and deletions. By URL, the job's own spelling of it; the <c>origin</c> remote older versions configured in the mirror is left as it is, unread.
+    /// </summary>
+    private static void Fetch(string mirrorPath, string repoUrl, string? gitToken)
     {
-        var options = new FetchOptions
-        {
-            Prune = true,
-            // libgit2 only honours an explicit `+refs/tags/*:refs/tags/*` refspec when TagFetchMode is also set; without this, force-overwriting a diverged local tag silently no-ops.
-            TagFetchMode = TagFetchMode.All,
-            CredentialsProvider = Credentials(gitToken),
-        };
+        // "--": the URL is whatever the job's submitter typed, and git must never read it as an option. unpackLimit=1 keeps every fetch a pack rather than loose objects, which is what MaxPacks counts
+        GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), ["-c", "fetch.unpackLimit=1", "fetch", "--prune", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--", repoUrl, .. MirrorRefSpecs]);
+    }
 
-        // The job's own spelling of the URL is the one fetched from
-        if (repo.Network.Remotes["origin"] == null)
-        {
-            // Configured with the mirror refspec, since libgit2 also updates whatever a remote's configured refspec maps on every fetch from it
-            repo.Network.Remotes.Add("origin", repoUrl, MirrorRefSpecs[0]);
-        }
-        else
-        {
-            repo.Network.Remotes.Update("origin", remote => remote.Url = repoUrl);
-        }
-
-        Commands.Fetch(repo, "origin", MirrorRefSpecs, options, null);
+    /// <summary>The branch the remote's HEAD names, if it says.</summary>
+    private static string? DefaultBranch(string mirrorPath, string repoUrl, string? gitToken)
+    {
+        // "ref: refs/heads/main<TAB>HEAD", when the remote says
+        var listing = GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), "ls-remote", "--symref", "--", repoUrl, "HEAD");
+        return listing.Split('\n')
+            .Where(line => line.StartsWith("ref: ", StringComparison.Ordinal) && line.EndsWith("\tHEAD", StringComparison.Ordinal))
+            .Select(line => line["ref: ".Length..^"\tHEAD".Length])
+            .FirstOrDefault();
     }
 
     /// <summary>
-    /// A new mirror's HEAD names the worker's own default branch; pointing it at the remote's lets clones of the mirror get <c>origin/HEAD</c> and the default branch an ordinary clone has.
+    /// A new mirror's HEAD names git's default branch; pointing it at the remote's lets clones of the mirror get <c>origin/HEAD</c> and the default branch an ordinary clone has.
     /// </summary>
-    private static void PointHeadAtDefaultBranch(Repository repo, string? gitToken)
+    private static void PointHeadAt(string mirrorPath, string? defaultBranch)
     {
-        var origin = repo.Network.Remotes["origin"];
-        var credentials = Credentials(gitToken);
-        var advertised = credentials == null ? repo.Network.ListReferences(origin) : repo.Network.ListReferences(origin, credentials);
-        var head = advertised.OfType<SymbolicReference>().FirstOrDefault(r => r.CanonicalName == "HEAD");
-        if (head != null && repo.Refs[head.TargetIdentifier] != null)
+        using var repo = new Repository(mirrorPath);
+        if (defaultBranch != null && repo.Refs[defaultBranch] != null)
         {
-            repo.Refs.UpdateTarget("HEAD", head.TargetIdentifier);
+            repo.Refs.UpdateTarget("HEAD", defaultBranch);
         }
     }
 
-    private static CredentialsHandler? Credentials(string? gitToken)
+    /// <summary>
+    /// Whether the remote lists its refs. When it doesn't, the fetch failed on the remote's side (unreachable, refusing the credentials, gone, or the link to it dead), so the caller's own error is the one to report.
+    /// </summary>
+    private static bool RemoteAnswers(string mirrorPath, string repoUrl, string? gitToken)
+    {
+        try
+        {
+            GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), "ls-remote", "--", repoUrl, "HEAD");
+            return true;
+        }
+        catch (GitCommandException)
+        {
+            // The answer to the question: it doesn't.
+            return false;
+        }
+    }
+
+    private static GitCredential? Credential(string repoUrl, string? gitToken)
     {
         if (string.IsNullOrEmpty(gitToken))
         {
             return null;
         }
 
-        return (url, user, types) => new UsernamePasswordCredentials
-        {
-            Username = "git",
-            Password = gitToken
-        };
+        return new GitCredential(repoUrl, gitToken);
     }
 
     private static int CountPacks(string path)

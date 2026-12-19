@@ -242,15 +242,67 @@ public class GitMirrorTests
         var moved = _remoteDir + "-gone";
         Directory.Move(_remoteDir, moved);
 
-        Assert.Catch<LibGit2SharpException>(() => Sync());
+        Assert.Catch<GitCommandException>(() => Sync());
         Assert.That(Directory.Exists(MirrorPath()), Is.True);
 
-        Assert.Catch<LibGit2SharpException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null));
+        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null));
         Assert.That(Directory.Exists(MirrorPath()), Is.True, "a failed rebuild leaves the old mirror in place");
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(MirrorPath())!), Has.Length.EqualTo(1), "and nothing half-built beside it");
 
         Directory.Move(moved, _remoteDir);
         Assert.That(ResolveSha("master"), Is.Not.Empty);
+    }
+
+    /// <summary>A job's repository URL is whatever its submitter typed; git must never read it as an option.</summary>
+    [Test]
+    public void Sync_UrlThatLooksLikeAnOption_IsNotRunAsOne()
+    {
+        var marker = Path.Combine(_root, "injected");
+
+        Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, NullLogger.Instance));
+
+        Assert.That(File.Exists(marker), Is.False);
+    }
+
+    /// <summary>MaxPacks bounds the mirror's growth by counting packs, which holds only while a fetch never explodes into loose objects.</summary>
+    [Test]
+    public void Sync_SmallFetch_AddsAPackNotLooseObjects()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        WriteAndCommit(_remoteDir, "file.txt", "v2");
+
+        Sync();
+
+        var objects = Path.Combine(MirrorPath(), "objects");
+        Assert.That(Directory.GetFiles(Path.Combine(objects, "pack"), "*.pack"), Has.Length.EqualTo(2));
+        Assert.That(Directory.GetDirectories(objects).Where(d => Path.GetFileName(d).Length == 2).SelectMany(d => Directory.GetFiles(d)), Is.Empty);
+    }
+
+    /// <summary>Every mirror already on a worker was built by libgit2, with an <c>origin</c> remote configured; the command-line fetch must carry on in it.</summary>
+    [Test]
+    public void Sync_IntoAMirrorLibgit2Built()
+    {
+        var c1 = WriteAndCommit(_remoteDir, "file.txt", "v1");
+        CreateBranch(_remoteDir, "doomed", c1);
+        TagAt(_remoteDir, "v1", c1);
+        Directory.CreateDirectory(Path.GetDirectoryName(MirrorPath())!);
+        using (var old = new Repository(Repository.Init(MirrorPath(), isBare: true)))
+        {
+            old.Network.Remotes.Add("origin", _remoteDir, "+refs/heads/*:refs/heads/*");
+            Commands.Fetch(old, "origin", new[] { "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*" }, new FetchOptions { Prune = true, TagFetchMode = TagFetchMode.All }, null);
+        }
+        var c2 = WriteAndCommit(_remoteDir, "file.txt", "v2");
+        DeleteBranch(_remoteDir, "doomed");
+        DeleteTag(_remoteDir, "v1");
+        TagAt(_remoteDir, "v1", c2);
+
+        Sync();
+
+        using var mirror = new Repository(MirrorPath());
+        Assert.That(mirror.Branches["master"].Tip.Sha, Is.EqualTo(c2));
+        Assert.That(mirror.Branches["doomed"], Is.Null);
+        Assert.That(mirror.Tags["v1"].Target.Sha, Is.EqualTo(c2));
     }
 
     [Test]
