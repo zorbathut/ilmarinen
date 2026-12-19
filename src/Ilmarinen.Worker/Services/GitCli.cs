@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System;
 
@@ -35,6 +36,13 @@ public static class GitCli
         startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
         startInfo.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+
+        // workDir is the repository itself: one too broken for git to recognise must fail, not be mistaken for whatever repository encloses it
+        var parent = Path.GetDirectoryName(Path.GetFullPath(workDir));
+        if (parent != null)
+        {
+            startInfo.Environment["GIT_CEILING_DIRECTORIES"] = parent;
+        }
 
         // Steps run as root and may chown the repository, which git otherwise refuses to touch; and whatever hooks or fsmonitor a step configured there must not run inside the worker
         foreach (var setting in new[] { "safe.directory=*", "core.hooksPath=/dev/null", "core.fsmonitor=false", "protocol.file.allow=always" })
