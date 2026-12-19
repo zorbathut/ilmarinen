@@ -593,6 +593,7 @@ public class WorkerService : BackgroundService
             ReportState();
             var cancel = new CancellationTokenSource();
             _runningJobs[assignment.Id] = cancel;
+            // Returns at once: the job runs off this inbox and lock, so the cancel that may follow it can get through
             TrackInFlight(ExecuteJobAsync(assignment, cancel));
         }
         finally
@@ -728,6 +729,9 @@ public class WorkerService : BackgroundService
 
     private async Task ExecuteJobAsync(JobAssignment job, CancellationTokenSource cancel)
     {
+        // A job never runs on its caller's thread: until its first await that really suspends it would, however long its synchronous start takes (making room, or a whole mirror fetch when the sleep inhibitor fails at once), and whatever the caller holds would stay held that long.
+        await Task.Yield();
+
         var startTime = DateTime.UtcNow;
         var status = JobStatus.Failed;
         var logCollector = new LogCollector(job.Id, job.AssignmentId, _sender, _logger);
@@ -744,6 +748,9 @@ public class WorkerService : BackgroundService
             using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, _stoppingToken, diskWatch.Stopping);
             try
             {
+                // A cancel can land before the job has begun; making room for it would delete workspaces for nothing
+                jobCts.Token.ThrowIfCancellationRequested();
+
                 // Keep the host from auto-suspending out from under us for as long as the job runs.
                 using var inhibitor = await _sleepInhibitor.AcquireAsync($"Ilmarinen job {job.Id}");
 
