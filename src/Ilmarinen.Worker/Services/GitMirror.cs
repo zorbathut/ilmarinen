@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System;
 
 namespace Ilmarinen.Worker.Services;
@@ -11,7 +12,7 @@ namespace Ilmarinen.Worker.Services;
 /// <summary>
 /// A bare mirror of each repository the worker builds, kept under the workspace root so that each job fetches only what changed and job checkouts can be cloned from it locally.
 ///
-/// Everything here that talks to the remote runs the git command line (<see cref="GitCli.RunRemote"/>); libgit2 only reads the mirror once it's here. See CLAUDE.md "Distributed Execution".
+/// Everything here that talks to the remote runs the git command line (<see cref="GitCli.RunRemote"/>), so a stall fails it and a cancel stops it; libgit2 only reads the mirror once it's here. See CLAUDE.md "Distributed Execution".
 /// </summary>
 public static class GitMirror
 {
@@ -24,6 +25,9 @@ public static class GitMirror
     /// The mirror is never repacked or garbage-collected (a repack could drop objects a job's hardlinked clone is reading), so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into.
     /// </summary>
     private const int MaxPacks = 64;
+
+    /// <summary>How long a transfer with the remote may go without a byte before it fails. The remote's upload-pack sends progress, or keepalives, every few seconds while it prepares even a big pack, so silence this long means a dead connection.</summary>
+    private static readonly TimeSpan StallTime = TimeSpan.FromSeconds(60);
 
     private static readonly string[] MirrorRefSpecs =
     [
@@ -41,13 +45,14 @@ public static class GitMirror
     /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing or overgrown mirror is built afresh; one the fetch fails on is rebuilt only if the remote itself answers, since otherwise the remote is the problem and the mirror is kept.
     /// </summary>
     /// <exception cref="GitCommandException">Thrown if the fetch fails and the remote doesn't answer.</exception>
-    public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, ILogger logger)
+    /// <exception cref="OperationCanceledException">Thrown if <paramref name="cancellationToken"/> was cancelled.</exception>
+    public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, ILogger logger, CancellationToken cancellationToken)
     {
         var path = PathFor(workspaceRoot, repoUrl);
         if (!Directory.Exists(path))
         {
             logger.LogInformation("Creating a mirror of {RepoUrl}", repoUrl);
-            Rebuild(workspaceRoot, repoUrl, gitToken);
+            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
             return path;
         }
 
@@ -55,23 +60,23 @@ public static class GitMirror
         if (packs > MaxPacks)
         {
             logger.LogInformation("The mirror of {RepoUrl} has {Packs} packs; rebuilding it", repoUrl, packs);
-            Rebuild(workspaceRoot, repoUrl, gitToken);
+            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
             return path;
         }
 
         try
         {
-            Fetch(path, repoUrl, gitToken);
+            Fetch(path, repoUrl, gitToken, cancellationToken);
         }
         catch (GitCommandException ex)
         {
-            if (!RemoteAnswers(path, repoUrl, gitToken))
+            if (!RemoteAnswers(path, repoUrl, gitToken, cancellationToken))
             {
                 throw;
             }
 
             logger.LogWarning(ex, "Fetching into the mirror of {RepoUrl} failed although the remote answers; rebuilding it", repoUrl);
-            Rebuild(workspaceRoot, repoUrl, gitToken);
+            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
         }
 
         return path;
@@ -81,7 +86,8 @@ public static class GitMirror
     /// Replaces the mirror of <paramref name="repoUrl"/> with a fresh one from the remote. The new mirror is built beside the old one and swapped in only once it is complete, so a failure leaves the old mirror as it was.
     /// </summary>
     /// <exception cref="GitCommandException">Thrown if the remote can't be fetched.</exception>
-    public static void Rebuild(string workspaceRoot, string repoUrl, string? gitToken)
+    /// <exception cref="OperationCanceledException">Thrown if <paramref name="cancellationToken"/> was cancelled.</exception>
+    public static void Rebuild(string workspaceRoot, string repoUrl, string? gitToken, CancellationToken cancellationToken)
     {
         var path = PathFor(workspaceRoot, repoUrl);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -94,8 +100,8 @@ public static class GitMirror
             // SHA-1 and files refs, which are what libgit2 can read: the host's config could otherwise choose sha256 or reftable, but GitCli ignores it, and the object format is spelled out anyway
             GitCli.Run(building, "init", "--quiet", "--bare", "--object-format=sha1");
             // The default branch asked first, so a remote that fails to say doesn't throw away a whole fetch
-            var defaultBranch = DefaultBranch(building, repoUrl, gitToken);
-            Fetch(building, repoUrl, gitToken);
+            var defaultBranch = DefaultBranch(building, repoUrl, gitToken, cancellationToken);
+            Fetch(building, repoUrl, gitToken, cancellationToken);
             PointHeadAt(building, defaultBranch);
         }
         catch (Exception ex)
@@ -234,17 +240,17 @@ public static class GitMirror
     /// <summary>
     /// Fetches the remote's branches and tags into the mirror as its own, following forced moves and deletions. By URL, the job's own spelling of it; the <c>origin</c> remote older versions configured in the mirror is left as it is, unread.
     /// </summary>
-    private static void Fetch(string mirrorPath, string repoUrl, string? gitToken)
+    private static void Fetch(string mirrorPath, string repoUrl, string? gitToken, CancellationToken cancellationToken)
     {
-        // "--": the URL is whatever the job's submitter typed, and git must never read it as an option. unpackLimit=1 keeps every fetch a pack rather than loose objects, which is what MaxPacks counts
-        GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), ["-c", "fetch.unpackLimit=1", "fetch", "--prune", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--", repoUrl, .. MirrorRefSpecs]);
+        // "--": the URL is whatever the job's submitter typed, and git must never read it as an option. unpackLimit=1 keeps every fetch a pack rather than loose objects, which is what MaxPacks counts; --progress keeps bytes flowing while the remote prepares a big pack, so the stall check doesn't mistake that for silence
+        GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), StallTime, cancellationToken, ["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--prune", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--", repoUrl, .. MirrorRefSpecs]);
     }
 
     /// <summary>The branch the remote's HEAD names, if it says.</summary>
-    private static string? DefaultBranch(string mirrorPath, string repoUrl, string? gitToken)
+    private static string? DefaultBranch(string mirrorPath, string repoUrl, string? gitToken, CancellationToken cancellationToken)
     {
         // "ref: refs/heads/main<TAB>HEAD", when the remote says
-        var listing = GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), "ls-remote", "--symref", "--", repoUrl, "HEAD");
+        var listing = GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), StallTime, cancellationToken, "ls-remote", "--symref", "--", repoUrl, "HEAD");
         return listing.Split('\n')
             .Where(line => line.StartsWith("ref: ", StringComparison.Ordinal) && line.EndsWith("\tHEAD", StringComparison.Ordinal))
             .Select(line => line["ref: ".Length..^"\tHEAD".Length])
@@ -266,11 +272,11 @@ public static class GitMirror
     /// <summary>
     /// Whether the remote lists its refs. When it doesn't, the fetch failed on the remote's side (unreachable, refusing the credentials, gone, or the link to it dead), so the caller's own error is the one to report.
     /// </summary>
-    private static bool RemoteAnswers(string mirrorPath, string repoUrl, string? gitToken)
+    private static bool RemoteAnswers(string mirrorPath, string repoUrl, string? gitToken, CancellationToken cancellationToken)
     {
         try
         {
-            GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), "ls-remote", "--", repoUrl, "HEAD");
+            GitCli.RunRemote(mirrorPath, Credential(repoUrl, gitToken), StallTime, cancellationToken, "ls-remote", "--", repoUrl, "HEAD");
             return true;
         }
         catch (GitCommandException)

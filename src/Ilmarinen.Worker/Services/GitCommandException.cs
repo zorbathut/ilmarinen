@@ -11,4 +11,9 @@ public class GitCommandException : Exception
         : base(message)
     {
     }
+
+    public GitCommandException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }

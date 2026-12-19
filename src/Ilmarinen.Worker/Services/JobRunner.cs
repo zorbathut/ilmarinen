@@ -143,14 +143,14 @@ public class JobRunner
     /// <summary>
     /// Brings the mirror up to date, resolves the ref, compiles the script straight from the commit, and readies the working directory it asks for. Returns null, having logged why, when the job can't run.
     /// </summary>
-    /// <remarks>The git work here can't be interrupted; <paramref name="cancellationToken"/> is checked between its parts.</remarks>
+    /// <remarks>The fetch from the remote stops when <paramref name="cancellationToken"/> is cancelled; the local git work and the compile can't be interrupted, and the token is checked between them.</remarks>
     private async Task<PreparedJob?> PrepareAsync(string buildDir, CancellationToken cancellationToken)
     {
         // 1. Fetch into the repository's mirror, pin the ref, and compile the script from that commit
         _logger.LogInformation("Fetching {RepoUrl}...", _job.RepoUrl);
-        var mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, _logger);
+        var mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, _logger, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var pipeline = await ReadingMirrorAsync(() => LoadPipelineAsync(mirrorPath));
+        var pipeline = await ReadingMirrorAsync(() => LoadPipelineAsync(mirrorPath), cancellationToken);
         var commitSha = pipeline.CommitSha;
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -174,7 +174,7 @@ public class JobRunner
         {
             WorkspaceKind = WorkspaceKind.Ephemeral;
             _logger.LogInformation("Using ephemeral workspace at {WorkDir}", buildDir);
-            var description = await ReadingMirrorAsync(() => Task.FromResult(CloneFromMirror(mirrorPath, buildDir, commitSha)));
+            var description = await ReadingMirrorAsync(() => Task.FromResult(CloneFromMirror(mirrorPath, buildDir, commitSha)), cancellationToken);
             return new PreparedJob(buildDir, true, commitSha, pipeline.Script.Steps, description);
         }
 
@@ -216,14 +216,14 @@ public class JobRunner
             {
                 WorkspaceGitHelper.FetchIntoWorkspace(workDir, mirrorPath);
                 return Task.FromResult(true);
-            });
+            }, cancellationToken);
             WorkspaceGitHelper.CheckoutCommit(workDir, commitSha);
             return new PreparedJob(workDir, false, commitSha, pipeline.Script.Steps, DescribeHead(workDir));
         }
 
         // Built aside and moved in whole, so an interrupted build never leaves a half-made workspace for the next job to reuse
         _logger.LogInformation("Creating new workspace at {WorkDir}", workDir);
-        var newDescription = await ReadingMirrorAsync(() => Task.FromResult(CloneFromMirror(mirrorPath, buildDir, commitSha)));
+        var newDescription = await ReadingMirrorAsync(() => Task.FromResult(CloneFromMirror(mirrorPath, buildDir, commitSha)), cancellationToken);
         Directory.Move(buildDir, workDir);
         return new PreparedJob(workDir, false, commitSha, pipeline.Script.Steps, newDescription);
     }
@@ -231,7 +231,7 @@ public class JobRunner
     /// <summary>
     /// Runs <paramref name="read"/>, which reads the mirror's objects; if they turn out to be damaged, rebuilds the mirror and runs it again. One rebuild per job: damage that survives it is reported, not chased.
     /// </summary>
-    private async Task<T> ReadingMirrorAsync<T>(Func<Task<T>> read)
+    private async Task<T> ReadingMirrorAsync<T>(Func<Task<T>> read, CancellationToken cancellationToken)
     {
         try
         {
@@ -241,7 +241,7 @@ public class JobRunner
         {
             _logger.LogWarning(ex, "Reading the mirror of {RepoUrl} failed; rebuilding it", _job.RepoUrl);
             _mirrorRebuilt = true;
-            GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken);
+            GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, cancellationToken);
             return await read();
         }
     }

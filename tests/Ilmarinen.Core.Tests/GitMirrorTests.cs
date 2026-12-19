@@ -2,8 +2,10 @@ using Ilmarinen.Worker.Services;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System;
 using static Ilmarinen.Core.Tests.GitTestRepos;
 
@@ -245,12 +247,44 @@ public class GitMirrorTests
         Assert.Catch<GitCommandException>(() => Sync());
         Assert.That(Directory.Exists(MirrorPath()), Is.True);
 
-        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null));
+        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None));
         Assert.That(Directory.Exists(MirrorPath()), Is.True, "a failed rebuild leaves the old mirror in place");
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(MirrorPath())!), Has.Length.EqualTo(1), "and nothing half-built beside it");
 
         Directory.Move(moved, _remoteDir);
         Assert.That(ResolveSha("master"), Is.Not.Empty);
+    }
+
+    /// <summary>A punt or a cancel must stop a fetch stuck on a dead connection, and leave the mirror for the next job.</summary>
+    [Test]
+    public void Sync_Cancelled_KeepsTheMirror()
+    {
+        var c1 = WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        using var remote = new SilentRemote();
+        var mirror = GitMirror.PathFor(_workspaceRoot, remote.Url);
+        Directory.Move(MirrorPath(), mirror);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var clock = Stopwatch.StartNew();
+
+        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, NullLogger.Instance, cancel.Token));
+
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+        Assert.That(Directory.GetDirectories(Path.GetDirectoryName(mirror)!), Is.EqualTo(new[] { mirror }), "kept, and not rebuilt beside");
+        using var repo = new Repository(mirror);
+        Assert.That(GitMirror.Resolve(repo, "master").Sha, Is.EqualTo(c1));
+    }
+
+    /// <summary>A first fetch cancelled partway leaves nothing half-built behind.</summary>
+    [Test]
+    public void Sync_FirstFetchCancelled_LeavesNothingBehind()
+    {
+        using var remote = new SilentRemote();
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, NullLogger.Instance, cancel.Token));
+
+        Assert.That(Directory.GetDirectories(Path.GetDirectoryName(GitMirror.PathFor(_workspaceRoot, remote.Url))!), Is.Empty);
     }
 
     /// <summary>A job's repository URL is whatever its submitter typed; git must never read it as an option.</summary>
@@ -259,7 +293,7 @@ public class GitMirrorTests
     {
         var marker = Path.Combine(_root, "injected");
 
-        Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, NullLogger.Instance));
+        Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, NullLogger.Instance, CancellationToken.None));
 
         Assert.That(File.Exists(marker), Is.False);
     }
@@ -316,7 +350,7 @@ public class GitMirrorTests
             File.WriteAllText(file, "garbage");
         }
 
-        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null);
+        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None);
 
         using var mirror = new Repository(MirrorPath());
         Assert.That(mirror.Lookup<Commit>(c1)?.Tree["file.txt"], Is.Not.Null);
@@ -331,7 +365,7 @@ public class GitMirrorTests
         Directory.CreateDirectory(MirrorPath() + ".tmp-0123");
         Directory.CreateDirectory(MirrorPath() + ".old-4567");
 
-        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null);
+        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None);
 
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(MirrorPath())!), Is.EqualTo(new[] { MirrorPath() }));
     }
@@ -399,7 +433,7 @@ public class GitMirrorTests
 
     private void Sync()
     {
-        GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance);
+        GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance, CancellationToken.None);
     }
 
     private string MirrorPath()
@@ -409,7 +443,7 @@ public class GitMirrorTests
 
     private string ResolveSha(string gitRef)
     {
-        using var mirror = new Repository(GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance));
+        using var mirror = new Repository(GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance, CancellationToken.None));
         return GitMirror.Resolve(mirror, gitRef).Sha;
     }
 

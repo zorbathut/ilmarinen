@@ -4,8 +4,10 @@ using Ilmarinen.Worker;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
+using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
+using System.Threading;
 using System;
 
 namespace Ilmarinen.Core.Tests;
@@ -78,6 +80,44 @@ public class JobRunnerTests
             "a commit report the server can't take right now must wait for the next reconnect, not fail the job");
         Assert.That(buffered!.Args, Is.EqualTo(new object[] { job.Id, headSha }));
         Assert.That(buffer.IsEmpty, Is.True);
+    }
+
+    /// <summary>A punt or cancel arriving while the fetch hangs on a dead connection stops the job then and there.</summary>
+    [Test]
+    public void ExecuteAsync_CancelledWhileTheFetchHangs_StopsPromptly()
+    {
+        using var remote = new SilentRemote();
+        var config = new WorkerConfig
+        {
+            ServerUrl = "http://localhost:1",
+            WorkerKey = "unused",
+            WorkspacePath = Path.Combine(_root, "workspaces")
+        };
+        var job = new JobAssignment
+        {
+            Id = Guid.NewGuid(),
+            AssignmentId = Guid.NewGuid(),
+            RepoUrl = remote.Url,
+            Ref = "master",
+            ScriptPath = "build.csx"
+        };
+        var logger = new LoggerCapture();
+        var sender = new BufferedHubSender(() => null, new MessageBuffer(), logger);
+        var runner = new JobRunner(
+            config,
+            new WorkspaceManager(config, NullLogger<WorkspaceManager>.Instance),
+            job,
+            sender,
+            logger,
+            new LogCollector(job.Id, job.AssignmentId, sender, logger),
+            metrics: null,
+            takeWorkspace: _ => Task.CompletedTask);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var clock = Stopwatch.StartNew();
+
+        Assert.CatchAsync<OperationCanceledException>(() => runner.ExecuteAsync(cancel.Token));
+
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
     }
 
     private string InitRepoWithOneCommit()

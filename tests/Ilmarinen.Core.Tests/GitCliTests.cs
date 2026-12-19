@@ -1,12 +1,14 @@
 using Ilmarinen.Worker.Services;
 using NUnit.Framework;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
+using System.Threading;
 using System;
 using static Ilmarinen.Core.Tests.GitTestRepos;
 
@@ -46,6 +48,31 @@ public class GitCliTests
     }
 
     [Test]
+    public void RunRemote_RemoteThatStopsAnswering_Fails()
+    {
+        using var remote = new SilentRemote();
+        var clock = Stopwatch.StartNew();
+
+        Assert.Throws<GitCommandException>(() => GitCli.RunRemote(_dir, null, TimeSpan.FromSeconds(1), CancellationToken.None, "ls-remote", remote.Url));
+
+        Assert.That(clock.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1)), "it waited out the stall, rather than failing for some other reason");
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+    }
+
+    [Test]
+    public void RunRemote_Cancelled_KillsGitAndThrowsCancelled()
+    {
+        using var remote = new SilentRemote();
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var clock = Stopwatch.StartNew();
+
+        Assert.Catch<OperationCanceledException>(() => GitCli.RunRemote(_dir, null, TimeSpan.FromSeconds(60), cancel.Token, "ls-remote", remote.Url));
+
+        Assert.That(clock.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(0.9)), "git was still waiting when the cancel came");
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+    }
+
+    [Test]
     public async Task RunRemote_WithToken_AnswersTheChallenge()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -54,7 +81,7 @@ public class GitCliTests
         var authorizations = new List<string?>();
         var serving = ServeChallengeThenNotFoundAsync(listener, authorizations);
 
-        Assert.Throws<GitCommandException>(() => GitCli.RunRemote(_dir, new GitCredential(url, "s3cret"), "ls-remote", url));
+        Assert.Throws<GitCommandException>(() => GitCli.RunRemote(_dir, new GitCredential(url, "s3cret"), TimeSpan.FromSeconds(10), CancellationToken.None, "ls-remote", url));
         listener.Stop();
         await serving;
 
@@ -77,7 +104,7 @@ public class GitCliTests
         var authorizations = new List<string?>();
         var serving = ServeChallengeThenNotFoundAsync(listener, authorizations);
 
-        Assert.Throws<GitCommandException>(() => GitCli.RunRemote(_dir, new GitCredential(tokenHome, "s3cret"), "ls-remote", url));
+        Assert.Throws<GitCommandException>(() => GitCli.RunRemote(_dir, new GitCredential(tokenHome, "s3cret"), TimeSpan.FromSeconds(10), CancellationToken.None, "ls-remote", url));
         listener.Stop();
         await serving;
 
@@ -91,13 +118,13 @@ public class GitCliTests
     [TestCase("/srv/repos/repo.git")]
     public void RemoteStartInfo_TokenForANonHttpRemote_IsRefused(string remoteUrl)
     {
-        Assert.Throws<ArgumentException>(() => GitCli.RemoteStartInfo(_dir, new GitCredential(remoteUrl, "s3cret"), ["ls-remote", remoteUrl]));
+        Assert.Throws<ArgumentException>(() => GitCli.RemoteStartInfo(_dir, new GitCredential(remoteUrl, "s3cret"), TimeSpan.FromSeconds(60), ["ls-remote", remoteUrl]));
     }
 
     [Test]
     public void RemoteStartInfo_TokenIsNotInTheArguments()
     {
-        var startInfo = GitCli.RemoteStartInfo(_dir, new GitCredential("https://example.invalid/repo.git", "s3cret"), ["ls-remote", "https://example.invalid/repo.git"]);
+        var startInfo = GitCli.RemoteStartInfo(_dir, new GitCredential("https://example.invalid/repo.git", "s3cret"), TimeSpan.FromSeconds(60), ["ls-remote", "https://example.invalid/repo.git"]);
 
         Assert.That(startInfo.ArgumentList.Where(a => a.Contains("s3cret")), Is.Empty);
         Assert.That(startInfo.Environment[GitCli.TokenVariable], Is.EqualTo("s3cret"));
@@ -109,7 +136,7 @@ public class GitCliTests
     {
         Environment.SetEnvironmentVariable("SSH_ASKPASS", "/usr/bin/ksshaskpass");
 
-        var startInfo = GitCli.RemoteStartInfo(_dir, null, ["ls-remote", "https://example.invalid/repo.git"]);
+        var startInfo = GitCli.RemoteStartInfo(_dir, null, TimeSpan.FromSeconds(60), ["ls-remote", "https://example.invalid/repo.git"]);
 
         Assert.That(startInfo.Environment.ContainsKey("SSH_ASKPASS"), Is.False);
     }
