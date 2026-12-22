@@ -92,7 +92,7 @@ public static class QueueForecast
 
         // Each round hands every worker free at that moment a job, or drops one that qualifies for nothing left (the queue only shrinks, so it never will), so it ends; a job some worker qualifies for always has that worker still in the running.
         // Disk is left out: a job waiting for room is forecast as if it had it, and which worker of a priority takes a job hardly changes how long the queue takes.
-        var active = ranks.Select(w => new DispatchWorker(w.Rank, new WorkerDisk(w.WorkerId, null, new Dictionary<string, long?>()))).ToList();
+        var active = ranks.Select(w => new DispatchWorker(w.Rank, new WorkerDisk(w.WorkerId, null, 0, new Dictionary<string, long?>()))).ToList();
         while (queue.Count > 0 && active.Count > 0)
         {
             var now = active.Min(w => freeAt[w.WorkerId]);

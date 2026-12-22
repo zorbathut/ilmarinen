@@ -212,7 +212,9 @@ public class WorkerRepository
             ? session.Workspaces.Select(w => w.Name)
             : usage?.WorkspaceSizes.Keys ?? [];
         var held = names.Distinct().ToDictionary(n => n, n => usage?.WorkspaceSizes.GetValueOrDefault(n));
-        return new WorkerDisk(workerId, _workerDisk.GetValueOrDefault(workerId), held);
+        var report = _workerDisk.GetValueOrDefault(workerId);
+        // A floor matters only with a report to judge free space by.
+        return new WorkerDisk(workerId, report, report?.MinFreeBytes ?? 0, held);
     }
 
     /// <summary>The disks of every worker the server has heard about since it started (<see cref="DiskOf"/>), connected or not: what a need is capped by, and what waking a sleeper is judged by.</summary>

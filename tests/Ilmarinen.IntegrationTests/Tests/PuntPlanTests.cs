@@ -28,7 +28,7 @@ public class PuntPlanTests
     private static DispatchWorker Worker(Guid id, int rank = 0, long? freeBytes = null)
     {
         var disk = freeBytes is { } free ? new DiskSpaceReport { FreeBytes = free, TotalBytes = 100 * GiB, MinFreeBytes = 0 } : null;
-        return new DispatchWorker(rank, new WorkerDisk(id, disk, new Dictionary<string, long?>()));
+        return new DispatchWorker(rank, new WorkerDisk(id, disk, 0, new Dictionary<string, long?>()));
     }
 
     private static PuntPrediction Predict(IReadOnlyList<Job> queue, IReadOnlyList<DispatchWorker> others, DispatchWorker? punterOnceIdle, bool draining = false, Job? punted = null)

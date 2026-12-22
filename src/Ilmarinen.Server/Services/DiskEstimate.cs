@@ -15,16 +15,14 @@ public sealed record DiskNeed(long ReuseBytes, long FreshBytes)
     public static readonly DiskNeed None = new(0, 0);
 }
 
-/// <summary>What the server last heard of one worker's disk: free space (null before any report), and the persistent workspaces it holds with the space deleting each would free (null where unmeasured). Kept while the worker is away, so possibly stale then.</summary>
-public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, IReadOnlyDictionary<string, long?> Workspaces)
+/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps, and the persistent workspaces it holds with the space deleting each would free (null where unmeasured). Kept while the worker is away, so possibly stale then.</summary>
+public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces)
 {
     /// <summary>The most free space the worker could have for a job, beyond its floor, were every workspace it holds deleted.</summary>
     public long? BestRoomBytes
     {
-        get { return Disk == null ? null : Disk.FreeBytes + Workspaces.Values.Sum(s => s ?? 0) - Disk.MinFreeBytes; }
+        get { return Disk == null ? null : Disk.FreeBytes + Workspaces.Values.Sum(s => s ?? 0) - MinFreeBytes; }
     }
-
-
 }
 
 /// <summary>How a job would fit on a worker's disk, needing <see cref="NeededBytes"/>. <see cref="StartFresh"/>: only if the worker first deletes its own copy of the job's workspace and makes it again. <see cref="EvictBytes"/>: how much of the worker's other workspaces it would delete first. <see cref="LeftoverBytes"/>: free space beyond what the job needs and the floor, after that; negative means eviction makes the difference.</summary>
@@ -136,7 +134,7 @@ public static class DiskEstimate
         {
             // Deleting its own copy for a fresh start frees that first; anything more comes out of the others.
             var room = disk.FreeBytes + (startFresh ? own : 0);
-            var shortfall = needed + disk.MinFreeBytes - room;
+            var shortfall = needed + worker.MinFreeBytes - room;
             return new DiskFit(reuses, startFresh, needed, Math.Max(0, shortfall), -shortfall);
         }
     }
@@ -147,7 +145,7 @@ public static class DiskEstimate
         var holds = workspace != null && worker.Workspaces.ContainsKey(workspace);
         var others = worker.Workspaces.Where(w => w.Key != workspace).Sum(w => w.Value ?? 0);
         var own = holds ? worker.Workspaces[workspace!] ?? 0 : 0;
-        var reuse = holds ? new DiskGap(need.ReuseBytes, disk.FreeBytes + others - disk.MinFreeBytes) : null;
-        return (reuse, new DiskGap(need.FreshBytes, disk.FreeBytes + others + own - disk.MinFreeBytes), own);
+        var reuse = holds ? new DiskGap(need.ReuseBytes, disk.FreeBytes + others - worker.MinFreeBytes) : null;
+        return (reuse, new DiskGap(need.FreshBytes, disk.FreeBytes + others + own - worker.MinFreeBytes), own);
     }
 }
