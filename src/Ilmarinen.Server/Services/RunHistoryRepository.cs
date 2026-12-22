@@ -1,6 +1,7 @@
 using Ilmarinen.Database.Entities;
 using Ilmarinen.Database;
 using Ilmarinen.Protocol.Requests;
+using Ilmarinen.Protocol;
 using Microsoft.EntityFrameworkCore;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,6 +18,39 @@ public class RunHistoryRepository
     public RunHistoryRepository(IlmarinenDbContext db)
     {
         _db = db;
+    }
+
+    /// <summary>Stores a run its worker reported over, unless it is stored already or its job isn't: an outcome for a job the server doesn't have is acknowledged and dropped, or the worker would send it for ever.</summary>
+    public async Task SaveRunAsync(Guid workerId, JobOutcome outcome, JobStatus status, bool punted)
+    {
+        if (await _db.JobRuns.AnyAsync(r => r.AssignmentId == outcome.AssignmentId) || !await _db.Jobs.AnyAsync(j => j.Id == outcome.JobId))
+        {
+            return;
+        }
+
+        _db.JobRuns.Add(new JobRun
+        {
+            AssignmentId = outcome.AssignmentId,
+            JobId = outcome.JobId,
+            WorkerId = workerId,
+            Status = status,
+            Punted = punted,
+            EndedAt = DateTime.UtcNow,
+            DurationSeconds = outcome.Duration.TotalSeconds,
+            WorkspaceKind = outcome.DiskUse?.WorkspaceKind,
+            WorkspaceName = outcome.DiskUse?.WorkspaceName,
+            WorkspaceFresh = outcome.DiskUse?.WorkspaceFresh,
+            DiskUsedBytes = outcome.DiskUse?.UsedBytes,
+            StoppedForDisk = outcome.DiskUse?.StoppedForDisk
+        });
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>The runs that ended at or after <paramref name="since"/>, newest first.</summary>
+    public async Task<IReadOnlyList<JobRun>> GetRunsAsync(DateTimeOffset since)
+    {
+        var from = since.UtcDateTime;
+        return await _db.JobRuns.AsNoTracking().Where(r => r.EndedAt >= from).OrderByDescending(r => r.EndedAt).ThenBy(r => r.AssignmentId).ToListAsync();
     }
 
     /// <summary>Stores a deletion, unless it is stored already. One for a job the server doesn't have (its database restored from a backup, say) is stored without naming the job: refused, it would fail the worker's reconnects until the worker gave it up.</summary>

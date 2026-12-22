@@ -3,6 +3,7 @@ using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
 using Ilmarinen.Server.Services;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -157,6 +158,14 @@ public class JobsController : ControllerBase
     public async Task<ActionResult<UnsatisfiableJobsReport>> GetUnsatisfiableJobs()
     {
         return Ok(await _scheduler.GetUnsatisfiableJobsAsync());
+    }
+
+    /// <summary>Every run workers have reported over, punted and cancelled ones included, newest first.</summary>
+    /// <param name="since">Only runs that ended at or after this time.</param>
+    [HttpGet("runs")]
+    public async Task<ActionResult<IReadOnlyList<JobRunInfo>>> GetRuns([FromQuery, BindRequired] DateTimeOffset since, [FromServices] RunHistoryRepository history)
+    {
+        return Ok((await history.GetRunsAsync(since)).Select(JobRunInfo.From).ToList());
     }
 
     /// <summary>

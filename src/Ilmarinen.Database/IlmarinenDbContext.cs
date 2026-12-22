@@ -18,6 +18,7 @@ public class IlmarinenDbContext : DbContext
     public DbSet<Pipeline> Pipelines => Set<Pipeline>();
     public DbSet<JobMetricsBatch> JobMetricsBatches => Set<JobMetricsBatch>();
     public DbSet<JobStep> JobSteps => Set<JobStep>();
+    public DbSet<JobRun> JobRuns => Set<JobRun>();
     public DbSet<WorkspaceDeletion> WorkspaceDeletions => Set<WorkspaceDeletion>();
     public DbSet<Repository> Repositories => Set<Repository>();
     public DbSet<Subscriber> Subscribers => Set<Subscriber>();
@@ -81,6 +82,16 @@ public class IlmarinenDbContext : DbContext
             e.HasOne(s => s.Job)
                 .WithMany()
                 .HasForeignKey(s => s.JobId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<JobRun>(e =>
+        {
+            e.HasKey(r => r.AssignmentId);
+            e.HasIndex(r => r.EndedAt);
+            e.HasOne(r => r.Job)
+                .WithMany()
+                .HasForeignKey(r => r.JobId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

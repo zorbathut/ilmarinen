@@ -501,8 +501,12 @@ public class JobScheduler
             return false;
         }
 
+        // Before anything that decides what the outcome does to the job: a run a punt or a cancel stopped changes the job little or not at all, and is still a run.
+        var runPunted = await jobs.GetPuntedAssignmentAsync(outcome.JobId) == outcome.AssignmentId;
+        await scope.ServiceProvider.GetRequiredService<RunHistoryRepository>().SaveRunAsync(session.WorkerId, outcome, status, runPunted && status == JobStatus.Cancelled);
+
         // The run an operator punted is over. Stopped, the job goes back in the queue; finished anyway, it completes, but the log says the punt came too late first, where a reader stopping at the terminal status still sees it.
-        if (await jobs.GetPuntedAssignmentAsync(outcome.JobId) == outcome.AssignmentId)
+        if (runPunted)
         {
             if (status == JobStatus.Cancelled)
             {

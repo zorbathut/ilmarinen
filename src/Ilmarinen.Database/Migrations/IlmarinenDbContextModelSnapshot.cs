@@ -204,6 +204,54 @@ namespace Ilmarinen.Database.Migrations
                     b.ToTable("JobMetricsBatches");
                 });
 
+            modelBuilder.Entity("Ilmarinen.Database.Entities.JobRun", b =>
+                {
+                    b.Property<Guid>("AssignmentId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<long?>("DiskUsedBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<double>("DurationSeconds")
+                        .HasColumnType("double precision");
+
+                    b.Property<DateTime>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Punted")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("StoppedForDisk")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool?>("WorkspaceFresh")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("WorkspaceKind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("WorkspaceName")
+                        .HasColumnType("text");
+
+                    b.HasKey("AssignmentId");
+
+                    b.HasIndex("EndedAt");
+
+                    b.HasIndex("JobId");
+
+                    b.ToTable("JobRuns");
+                });
+
             modelBuilder.Entity("Ilmarinen.Database.Entities.JobStep", b =>
                 {
                     b.Property<Guid>("JobId")
@@ -577,6 +625,17 @@ namespace Ilmarinen.Database.Migrations
                 });
 
             modelBuilder.Entity("Ilmarinen.Database.Entities.JobMetricsBatch", b =>
+                {
+                    b.HasOne("Ilmarinen.Database.Entities.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Job");
+                });
+
+            modelBuilder.Entity("Ilmarinen.Database.Entities.JobRun", b =>
                 {
                     b.HasOne("Ilmarinen.Database.Entities.Job", "Job")
                         .WithMany()
