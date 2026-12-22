@@ -45,9 +45,6 @@ public class TestWorkerBuilder
     /// <summary>The worker's disk, as it will see it.</summary>
     public FakeDiskSpace Disk { get; } = new();
 
-    /// <summary>The floor the worker keeps free; small, against <see cref="Disk"/>'s roomy default.</summary>
-    public long MinFreeBytes { get; init; } = FakeDiskSpace.Gb;
-
     public Guid WorkerId => _workerId;
     public string WorkspacePath => _workspacePath;
 
@@ -62,7 +59,6 @@ public class TestWorkerBuilder
             // Measure after every job, so a test doesn't wait out the production spacing
             WorkspaceUsageInterval = TimeSpan.Zero,
             MetricsInterval = MetricsInterval,
-            MinFreeBytes = MinFreeBytes,
             // Often, so a test that changes Disk sees the server learn of it soon
             DiskSpaceInterval = TimeSpan.FromSeconds(1)
         };

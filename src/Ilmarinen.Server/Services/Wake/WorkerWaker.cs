@@ -76,9 +76,9 @@ public sealed class WorkerWaker
             using var scope = _scopeFactory.CreateScope();
             var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
             // Nothing is dispatched while the fleet drains, so no job needs a worker woken for it.
-            var queuedJobs = _hold.Held ? [] : await jobs.GetQueuedForDispatchAsync(_workers.GetFleetDisks());
+            var queuedJobs = _hold.Held ? [] : await jobs.GetQueuedForDispatchAsync(await _workers.GetFleetDisksAsync());
             workers = await _workers.GetWakeWorkersAsync();
-            var disks = workers.Select(w => _workers.DiskOf(w.Id)).ToList();
+            var disks = (await _workers.GetDisksAsync(workers.Select(w => w.Id).ToList())).Values.ToList();
             var queued = queuedJobs
                 .Select(q =>
                 {

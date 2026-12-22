@@ -34,4 +34,7 @@ public class Worker
 
     // The MAC address of the worker's host, in aa:bb:cc:dd:ee:ff form, for waking it with a wake-on-LAN packet; null if it can't be woken. Entered by an operator: a worker in a container can't see its host's network card.
     public string? WakeMacAddress { get; set; }
+
+    // The free space the worker keeps on its workspace filesystem, as an operator set it; null for the server's default (WorkerFloor.DefaultBytes), so changing the default reaches every worker left on it.
+    public long? MinFreeBytes { get; set; }
 }

@@ -15,7 +15,7 @@ public sealed record DiskNeed(long ReuseBytes, long FreshBytes)
     public static readonly DiskNeed None = new(0, 0);
 }
 
-/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps, and the persistent workspaces it holds with the space deleting each would free (null where unmeasured). Kept while the worker is away, so possibly stale then.</summary>
+/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps (<see cref="WorkerFloor.Of"/>), and the persistent workspaces it holds with the space deleting each would free (null where unmeasured). Kept while the worker is away, so possibly stale then.</summary>
 public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces)
 {
     /// <summary>The most free space the worker could have for a job, beyond its floor, were every workspace it holds deleted.</summary>

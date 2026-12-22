@@ -325,7 +325,8 @@ public class WorkerProtocolStateTests
             AssignmentId = Guid.NewGuid(),
             RepoUrl = "/repo",
             Ref = "main",
-            ScriptPath = "pipeline.csx"
+            ScriptPath = "pipeline.csx",
+            MinFreeBytes = 0
         };
     }
 }

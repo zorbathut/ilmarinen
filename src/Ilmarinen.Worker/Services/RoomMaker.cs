@@ -7,7 +7,7 @@ using System.Linq;
 namespace Ilmarinen.Worker.Services;
 
 /// <summary>
-/// Frees the disk the server expects a job to take (<see cref="JobAssignment.DiskNeededBytes"/>) plus the worker's floor, before anything else runs: the mirror fetch and the checkout take space too.
+/// Frees the disk the server expects a job to take (<see cref="JobAssignment.DiskNeededBytes"/>) plus the floor it is to keep (<see cref="JobAssignment.MinFreeBytes"/>), before anything else runs: the mirror fetch and the checkout take space too.
 ///
 /// If the server found the job fits only by making its workspace afresh, the worker first checks that against its own, fresher, reading — deleting a workspace can't be undone — and deletes its copy only if reusing it really doesn't fit. Then it deletes least-recently-used workspaces, never the job's own, as many as their measured sizes say it takes (<see cref="RoomPlan"/>). If that still isn't enough, the job runs anyway, and the disk watch stops it if it does run out.
 /// </summary>
@@ -28,7 +28,7 @@ public sealed class RoomMaker
     public IReadOnlyList<(string Name, DeleteWorkspaceResult Result)> MakeRoom(JobAssignment job, ILogger jobLogger)
     {
         var deleted = new List<(string, DeleteWorkspaceResult)>();
-        var floor = _config.MinFreeBytes;
+        var floor = job.MinFreeBytes;
         var needed = job.DiskNeededBytes + floor;
 
         if (job.StartFresh && job.PredictedWorkspace is { } own)

@@ -46,7 +46,7 @@ public class RoomMakerTests
     {
         _root = Path.Combine(Path.GetTempPath(), $"room-maker-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_root);
-        _config = new WorkerConfig { ServerUrl = "http://localhost", WorkspacePath = _root, WorkerKey = "test:01DUMMY00000000000000000000:AAAA:BBBB", MinFreeBytes = Floor };
+        _config = new WorkerConfig { ServerUrl = "http://localhost", WorkspacePath = _root, WorkerKey = "test:01DUMMY00000000000000000000:AAAA:BBBB" };
         _workspaces = new WorkspaceManager(_config, NullLogger<WorkspaceManager>.Instance);
     }
 
@@ -65,9 +65,22 @@ public class RoomMakerTests
         Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow.AddDays(-daysAgo));
     }
 
-    private static JobAssignment Job(long needed, string? workspace = null, bool startFresh = false, long reuse = 0)
+    private static JobAssignment Job(long needed, string? workspace = null, bool startFresh = false, long reuse = 0, long floor = Floor)
     {
-        return new JobAssignment { Id = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), RepoUrl = "r", Ref = "main", ScriptPath = "p.csx", DiskNeededBytes = needed, PredictedWorkspace = workspace, StartFresh = startFresh, DiskNeededToReuseBytes = reuse };
+        return new JobAssignment { Id = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), RepoUrl = "r", Ref = "main", ScriptPath = "p.csx", MinFreeBytes = floor, DiskNeededBytes = needed, PredictedWorkspace = workspace, StartFresh = startFresh, DiskNeededToReuseBytes = reuse };
+    }
+
+    [Test]
+    public async Task MakesRoom_UpToTheFloorTheJobCarries()
+    {
+        Workspace("oldest", 50_000, daysAgo: 7);
+        Workspace("newer", 50_000, daysAgo: 1);
+        await _workspaces.MeasureUsageAsync(CancellationToken.None);
+        var disk = new Disk(_root, 30_000, ("oldest", 50_000), ("newer", 50_000));
+
+        Assert.That(new RoomMaker(_config, _workspaces, disk).MakeRoom(Job(20_000, floor: 10_000), NullLogger.Instance), Is.Empty, "30 000 free covers the job and a floor of 10 000");
+        var deleted = new RoomMaker(_config, _workspaces, disk).MakeRoom(Job(20_000, floor: 60_000), NullLogger.Instance);
+        Assert.That(deleted.Select(d => d.Name), Is.EqualTo(new[] { "oldest" }), "a floor of 60 000 takes deleting one");
     }
 
     [Test]

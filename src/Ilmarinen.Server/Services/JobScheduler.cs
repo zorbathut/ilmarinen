@@ -95,7 +95,7 @@ public class JobScheduler
                 return;
             }
 
-            foreach (var queued in await jobs.GetQueuedForDispatchAsync(workers.GetFleetDisks()))
+            foreach (var queued in await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync()))
             {
                 var (job, wanted) = (queued.Row, queued.Dispatch);
                 if (free.Count == 0)
@@ -115,7 +115,7 @@ public class JobScheduler
                             continue;
                         }
 
-                        if (await TryAssignAsync(jobs, session, job.Id, wanted, fit, check.TakeWhileInUse))
+                        if (await TryAssignAsync(jobs, session, job.Id, wanted, fit, worker.Disk.MinFreeBytes, check.TakeWhileInUse))
                         {
                             free.Remove(worker);
                         }
@@ -131,15 +131,15 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Hands this queued job to the worker. Returns false, leaving the worker free, when the job can't be handed out after all: it was cancelled meanwhile, or its git token can no longer be decrypted (and it has been failed). Caller holds _assignLock and the worker's session lock, and has confirmed it is ready.
+    /// Hands this queued job to the worker, to keep <paramref name="minFreeBytes"/> free while it runs: the floor its fit was judged against, so the worker can't keep a different one from the one dispatch planned with. Returns false, leaving the worker free, when the job can't be handed out after all: it was cancelled meanwhile, or its git token can no longer be decrypted (and it has been failed). Caller holds _assignLock and the worker's session lock, and has confirmed it is ready.
     /// </summary>
-    private async Task<bool> TryAssignAsync(JobRepository jobs, WorkerSession session, Guid jobId, DispatchJob wanted, DiskFit fit, bool takeWhileInUse)
+    private async Task<bool> TryAssignAsync(JobRepository jobs, WorkerSession session, Guid jobId, DispatchJob wanted, DiskFit fit, long minFreeBytes, bool takeWhileInUse)
     {
         var assignmentId = Guid.NewGuid();
         JobAssignment assignment;
         try
         {
-            assignment = await jobs.GetAssignmentAsync(jobId, assignmentId) with { PredictedWorkspace = wanted.Workspace, DiskNeededBytes = fit.NeededBytes, StartFresh = fit.StartFresh, DiskNeededToReuseBytes = wanted.Need.ReuseBytes, TakeWhileInUse = takeWhileInUse };
+            assignment = await jobs.GetAssignmentAsync(jobId, assignmentId, minFreeBytes) with { PredictedWorkspace = wanted.Workspace, DiskNeededBytes = fit.NeededBytes, StartFresh = fit.StartFresh, DiskNeededToReuseBytes = wanted.Need.ReuseBytes, TakeWhileInUse = takeWhileInUse };
         }
         catch (CryptographicException ex)
         {
@@ -328,6 +328,26 @@ public class JobScheduler
     }
 
     /// <summary>
+    /// Sets the floor a worker keeps free (<see cref="WorkerFloor"/>), as an operator types it in GB, or clears it to the server's default when <paramref name="gigabytes"/> is empty. Refuses anything <see cref="WorkerFloor.ParseGb"/> doesn't take with an <see cref="InvalidSubmissionException"/>, storing nothing. Written under the dispatch lock, as a schedule is, so no dispatch can still be judging the worker's disk by the old floor once this returns; then dispatches, since a lower floor may give a waiting job room. The worker keeps a new floor from its next job on. Returns false if the worker doesn't exist.
+    /// </summary>
+    public async Task<bool> SetWorkerMinFreeAsync(Guid workerId, string? gigabytes)
+    {
+        var bytes = WorkerFloor.ParseGb(gigabytes);
+
+        using var scope = _scopeFactory.CreateScope();
+        var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
+        var updated = await UnderDispatchLockAsync(() => workers.SetMinFreeBytesAsync(workerId, bytes));
+        if (!updated)
+        {
+            return false;
+        }
+
+        _uiEvents.NotifyWorkersChanged();
+        await DispatchAsync();
+        return true;
+    }
+
+    /// <summary>
     /// Queued jobs no available worker can take, with the highest priority on offer. A sleeping worker that can still be woken counts as available here, and only here (the queue forecast assumes no wake delay): its jobs aren't stuck until waking it has failed. So does a worker held back only by a closed schedule that will open, asleep or not: its jobs are waiting for the schedule, not stuck. Taken without _assignLock: it is a read-only snapshot, and a momentary disagreement with an in-flight dispatch clears on the next read. That includes the priorities being reordered or deleted between the reads here: ranks are compared as each read found them.
     /// </summary>
     public async Task<UnsatisfiableJobsReport> GetUnsatisfiableJobsAsync()
@@ -384,9 +404,10 @@ public class JobScheduler
         }
 
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
-        var queued = (await jobs.GetQueuedForDispatchAsync(workers.GetFleetDisks())).Select(q => q.Dispatch).ToList();
+        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync())).Select(q => q.Dispatch).ToList();
+        var disks = await workers.GetDisksAsync(onOffer.Select(w => w.WorkerId).ToList());
         var noRoom = onOffer
-            .Select(w => (w.WorkerId, NoRoom: DispatchPlan.RoomShortfall(w.Rank, workers.DiskOf(w.WorkerId), shown[w.WorkerId].UsageMeasured ? shown[w.WorkerId].MirrorsSizeBytes : null, queued)))
+            .Select(w => (w.WorkerId, NoRoom: DispatchPlan.RoomShortfall(w.Rank, disks[w.WorkerId], shown[w.WorkerId].UsageMeasured ? shown[w.WorkerId].MirrorsSizeBytes : null, queued)))
             .Where(w => w.NoRoom != null)
             .ToDictionary(w => w.WorkerId, w => w.NoRoom);
         return views.Select(v => noRoom.TryGetValue(v.Id, out var n) ? v with { NoRoom = n } : v).ToList();
@@ -402,8 +423,9 @@ public class JobScheduler
             return [];
         }
 
-        var queued = (await jobs.GetQueuedForDispatchAsync(workers.GetFleetDisks())).Where(j => !priorityStuck.Contains(j.Row.Id)).OrderBy(j => j.Row.CreatedAt).ToList();
-        var disks = onOffer.Select(w => (w.Rank, Disk: workers.DiskOf(w.Id))).ToList();
+        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync())).Where(j => !priorityStuck.Contains(j.Row.Id)).OrderBy(j => j.Row.CreatedAt).ToList();
+        var byId = await workers.GetDisksAsync(onOffer.Select(w => w.Id).ToList());
+        var disks = onOffer.Select(w => (w.Rank, Disk: byId[w.Id])).ToList();
 
         var noRoom = new List<NoRoomJob>();
         foreach (var (job, wanted) in queued.Select(q => (q.Row, q.Dispatch)))
@@ -834,7 +856,7 @@ public class JobScheduler
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
         var owner = await jobs.GetAssignedWorkerAsync(jobId);
-        var queue = await jobs.GetQueuedForDispatchAsync(workers.GetFleetDisks(), asIfQueued: jobId);
+        var queue = await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync(), asIfQueued: jobId);
         var punted = queue.FirstOrDefault(q => q.Row.Id == jobId);
         if (punted == null)
         {

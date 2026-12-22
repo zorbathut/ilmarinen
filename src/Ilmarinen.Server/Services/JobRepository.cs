@@ -121,9 +121,9 @@ public class JobRepository
     }
 
     /// <summary>
-    /// What a worker needs to run this job, git token decrypted.
+    /// What a worker needs to run this job, git token decrypted, keeping <paramref name="minFreeBytes"/> free while it runs.
     /// </summary>
-    public async Task<JobAssignment> GetAssignmentAsync(Guid id, Guid assignmentId)
+    public async Task<JobAssignment> GetAssignmentAsync(Guid id, Guid assignmentId, long minFreeBytes)
     {
         var job = await _db.Jobs.FirstAsync(j => j.Id == id);
         return new JobAssignment
@@ -133,7 +133,8 @@ public class JobRepository
             RepoUrl = job.RepoUrl,
             Ref = job.Ref,
             ScriptPath = job.ScriptPath,
-            GitToken = _encryption.Decrypt(job.EncryptedGitToken)
+            GitToken = _encryption.Decrypt(job.EncryptedGitToken),
+            MinFreeBytes = minFreeBytes
         };
     }
 

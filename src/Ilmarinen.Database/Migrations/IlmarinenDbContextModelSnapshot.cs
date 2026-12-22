@@ -454,6 +454,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<DateTime>("LastSeen")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<long?>("MinFreeBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("Mode")
                         .HasColumnType("integer");
 

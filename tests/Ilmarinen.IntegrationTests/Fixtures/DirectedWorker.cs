@@ -41,6 +41,8 @@ public sealed class DirectedWorker
     {
         using var scope = fixture.Services.CreateScope();
         var registration = await scope.ServiceProvider.GetRequiredService<WorkerRegistrationService>().RegisterWorkerAsync(name);
+        // A small floor against the roomy disks tests report, as the fixture's own workers keep (IntegrationTestFixture.WorkerMinFreeBytes). Written without the dispatch that setting it from the worker's page brings, which would hand queued jobs out at a moment the test didn't choose.
+        await scope.ServiceProvider.GetRequiredService<WorkerRepository>().SetMinFreeBytesAsync(registration.WorkerId, FakeDiskSpace.Gb);
         return new DirectedWorker(fixture, registration.WorkerId, registration.WorkerKey);
     }
 

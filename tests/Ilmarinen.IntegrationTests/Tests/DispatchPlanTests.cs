@@ -22,7 +22,7 @@ public class DispatchPlanTests
     /// <summary>A worker with this much free, keeping 1 GB free, holding these workspaces of these sizes.</summary>
     private static DispatchWorker Disk(int rank, long freeGb, params (string Name, long Gb)[] workspaces)
     {
-        var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = 1000 * Gb, MinFreeBytes = Gb };
+        var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = 1000 * Gb };
         return new DispatchWorker(rank, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => (long?)(w.Gb * Gb))));
     }
 
@@ -34,7 +34,7 @@ public class DispatchPlanTests
     /// <summary>A worker's disk of this size with this much free, keeping 1 GB free, holding these workspaces; what isn't free, workspaces or <paramref name="mirrorsGb"/> of mirrors is the host's other use.</summary>
     private static NoRoomWorker? RoomShortfall(long totalGb, long freeGb, long? mirrorsGb, (string Name, long? Gb)[] workspaces, params DispatchJob[] queued)
     {
-        var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = totalGb * Gb, MinFreeBytes = Gb };
+        var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = totalGb * Gb };
         return DispatchPlan.RoomShortfall(1, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb)), mirrorsGb * Gb, queued);
     }
 

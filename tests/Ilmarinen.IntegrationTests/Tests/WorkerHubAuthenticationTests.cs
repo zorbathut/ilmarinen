@@ -45,7 +45,7 @@ public class WorkerHubAuthenticationTests
         Assert.That(await stranger.StreamLogs(new LogChunk { JobId = jobId, SequenceNumber = 1, Content = "{}", Timestamp = DateTime.UtcNow }), Is.EqualTo(SessionAnswer.Fenced));
         Assert.That(await stranger.StreamMetrics(new JobMetricsChunk { JobId = jobId, SequenceNumber = 1, Content = "{}", Timestamp = DateTime.UtcNow }), Is.EqualTo(SessionAnswer.Fenced));
         Assert.That(await stranger.WorkspaceDeleted("ws", new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Success }), Is.EqualTo(SessionAnswer.Fenced));
-        Assert.That(await stranger.ReportDiskSpace(new DiskSpaceReport { FreeBytes = 1, TotalBytes = 2, MinFreeBytes = 0 }), Is.EqualTo(SessionAnswer.Fenced));
+        Assert.That(await stranger.ReportDiskSpace(new DiskSpaceReport { FreeBytes = 1, TotalBytes = 2 }), Is.EqualTo(SessionAnswer.Fenced));
 
         var job = await _fixture.GetJobAsync(jobId);
         Assert.That(job.Status, Is.EqualTo(JobStatus.Queued));

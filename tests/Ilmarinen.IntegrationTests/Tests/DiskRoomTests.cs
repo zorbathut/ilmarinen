@@ -116,7 +116,7 @@ public class DiskRoomTests
 
     private static DiskSpaceReport Free(long gb)
     {
-        return new DiskSpaceReport { FreeBytes = gb * Gb, TotalBytes = 1000 * Gb, MinFreeBytes = Gb };
+        return new DiskSpaceReport { FreeBytes = gb * Gb, TotalBytes = 1000 * Gb };
     }
 
     /// <summary>A paused worker with a roomy disk: no job goes to it, but a need is never taken to be more than it could give, so it keeps the needs in these tests from being capped.</summary>
@@ -191,7 +191,7 @@ public class DiskRoomTests
         await Scheduler.SetWorkerModeAsync(paused.WorkerId, WorkerMode.Paused);
         var small = await DirectedWorker.ReadyAsync(_fixture, "small", "conn-small");
         await small.Hub.ReportWorkspaceUsage(NoWorkspaces);
-        await small.Hub.ReportDiskSpace(new DiskSpaceReport { FreeBytes = 10 * Gb, TotalBytes = 30 * Gb, MinFreeBytes = Gb });
+        await small.Hub.ReportDiskSpace(new DiskSpaceReport { FreeBytes = 10 * Gb, TotalBytes = 30 * Gb });
 
         var anyWorker = await EnqueueAsync("big.csx");
 
@@ -228,6 +228,29 @@ public class DiskRoomTests
     }
 
     [Test]
+    public async Task ASleeper_IsJudgedByTheFloorSetForIt_OrIfOlderThanV4_TheOneItReported()
+    {
+        await RanAsync("big.csx", "big-ws", fresh: true, usedBytes: 50 * Gb);
+        await RoomyButPausedAsync();
+        var repo = _fixture.Services.GetRequiredService<WorkerRepository>();
+        var sleeper = await DirectedWorker.RegisterAsync(_fixture, "sleeper");
+        await repo.SetWakeMacAddressAsync(sleeper.WorkerId, "aa:bb:cc:dd:ee:03");
+        repo.SetWorkspaceUsage(sleeper.WorkerId, NoWorkspaces);
+        repo.SetDiskSpace(sleeper.WorkerId, Free(60));
+        await EnqueueAsync("big.csx");
+        Assert.That((await ViewAsync(sleeper.WorkerId)).NoRoom, Is.Null, "60 GB free holds 50 above a 1 GB floor");
+
+        await Scheduler.SetWorkerMinFreeAsync(sleeper.WorkerId, "20");
+        Assert.That((await ViewAsync(sleeper.WorkerId)).NoRoom, Is.Not.Null, "but not above 20");
+        Assert.That((await Scheduler.GetUnsatisfiableJobsAsync()).NoRoomJobs, Has.Count.EqualTo(1));
+
+        // It has never connected, so has no protocol version: as old as can be.
+        repo.SetDiskSpace(sleeper.WorkerId, Free(60) with { MinFreeBytes = Gb });
+        Assert.That((await ViewAsync(sleeper.WorkerId)).NoRoom, Is.Null, "a worker before v4 keeps the 1 GB it reports");
+        Assert.That((await Scheduler.GetUnsatisfiableJobsAsync()).NoRoomJobs, Is.Empty);
+    }
+
+    [Test]
     public async Task ASleeper_IsJudgedByTheWorkspacesItWasLastHeardToHold()
     {
         // 100 GB: 10 free, an 80 GB workspace, 10 of other use. The job's 100 can't fit however the host is cleared; counting the workspace as other use too would say it could.
@@ -237,7 +260,7 @@ public class DiskRoomTests
         var sleeper = await DirectedWorker.RegisterAsync(_fixture, "small-sleeper");
         await repo.SetWakeMacAddressAsync(sleeper.WorkerId, "aa:bb:cc:dd:ee:02");
         repo.SetWorkspaceUsage(sleeper.WorkerId, Usage(("other-ws", 80)));
-        repo.SetDiskSpace(sleeper.WorkerId, new DiskSpaceReport { FreeBytes = 10 * Gb, TotalBytes = 100 * Gb, MinFreeBytes = Gb });
+        repo.SetDiskSpace(sleeper.WorkerId, new DiskSpaceReport { FreeBytes = 10 * Gb, TotalBytes = 100 * Gb });
 
         await EnqueueAsync("big.csx");
 

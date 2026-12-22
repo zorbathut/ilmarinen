@@ -29,7 +29,7 @@ public class DiskEstimateTests
 
     private static WorkerDisk Worker(long? freeGb, params (string Name, long? Gb)[] workspaces)
     {
-        var disk = freeGb is { } free ? new DiskSpaceReport { FreeBytes = free * Gb, TotalBytes = 1000 * Gb, MinFreeBytes = 5 * Gb } : null;
+        var disk = freeGb is { } free ? new DiskSpaceReport { FreeBytes = free * Gb, TotalBytes = 1000 * Gb } : null;
         return new WorkerDisk(Guid.NewGuid(), disk, 5 * Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb));
     }
 

@@ -8,6 +8,6 @@ public record DiskSpaceReport
     public required long FreeBytes { get; init; }
     public required long TotalBytes { get; init; }
 
-    /// <summary>The floor the worker keeps free: it stops a job that would take free space below it.</summary>
-    public required long MinFreeBytes { get; init; }
+    /// <summary>The floor a worker before protocol v4 keeps free, from its own configuration; null from later workers, whose floor the server sets and sends with each job (<see cref="Responses.JobAssignment.MinFreeBytes"/>).</summary>
+    public long? MinFreeBytes { get; init; }
 }

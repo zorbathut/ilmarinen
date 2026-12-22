@@ -124,7 +124,7 @@ public class WorkerRepository
     }
 
     /// <summary>A connected worker as of one read of the sessions, the database and the clock: everything readiness and availability are decided from. Rank is its priority's.</summary>
-    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, OperatorSettings Settings, OperatorGate Gate, bool Busy, WorkerHold? Hold);
+    private sealed record ConnectedWorker(WorkerSession Session, string Name, int Rank, OperatorSettings Settings, OperatorGate Gate, bool Busy, WorkerHold? Hold, long? MinFreeSetting, int? ProtocolVersion);
 
     /// <summary>Every worker with a session, read through the workers table so a revoked worker still holding a connection never appears.</summary>
     private async Task<IReadOnlyList<ConnectedWorker>> GetConnectedWorkersAsync(DateTimeOffset now)
@@ -141,7 +141,7 @@ public class WorkerRepository
         var workerIds = sessions.Select(s => s.WorkerId).ToList();
         var rows = (await db.Workers
             .Where(w => workerIds.Contains(w.Id))
-            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running) })
+            .Select(w => new { w.Id, w.Name, w.Priority!.Rank, Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), Busy = db.Jobs.Any(j => j.WorkerId == w.Id && j.Status == JobStatus.Running), w.MinFreeBytes, w.ProtocolVersion })
             .ToListAsync()).ToDictionary(w => w.Id);
 
         return sessions
@@ -149,7 +149,7 @@ public class WorkerRepository
             .Select(s =>
             {
                 var row = rows[s.WorkerId];
-                return new ConnectedWorker(s, row.Name, row.Rank, row.Settings, _gates.Of(s.WorkerId, row.Settings, now), row.Busy, EffectiveHold(s, row.Settings.Mode));
+                return new ConnectedWorker(s, row.Name, row.Rank, row.Settings, _gates.Of(s.WorkerId, row.Settings, now), row.Busy, EffectiveHold(s, row.Settings.Mode), row.MinFreeBytes, row.ProtocolVersion);
             })
             .ToList();
     }
@@ -179,7 +179,7 @@ public class WorkerRepository
         return (await GetConnectedWorkersAsync(_time.GetUtcNow()))
             .Where(IsReady)
             .OrderByDescending(w => w.Rank)
-            .Select(w => new DispatchWorker(w.Rank, DiskOf(w.Session.WorkerId)))
+            .Select(w => new DispatchWorker(w.Rank, DiskOf(w.Session.WorkerId, w.MinFreeSetting, w.ProtocolVersion)))
             .ToList();
     }
 
@@ -195,17 +195,17 @@ public class WorkerRepository
         var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
         var row = await db.Workers
             .Where(w => w.Id == workerId)
-            .Select(w => new { Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), w.Priority!.Rank })
+            .Select(w => new { Settings = new OperatorSettings(w.Mode, w.Schedule, w.ScheduleTimeZone), w.Priority!.Rank, w.MinFreeBytes, w.ProtocolVersion })
             .FirstOrDefaultAsync();
         if (row == null || !WorkerReadiness.IsReadyOnceIdle(session, EffectiveHold(session, row.Settings.Mode), _sessions.DiagnosticOwed(workerId), _gates.Of(workerId, row.Settings, _time.GetUtcNow()).HoldsBack, _bundles.CurrentHash))
         {
             return null;
         }
-        return new DispatchWorker(row.Rank, DiskOf(workerId));
+        return new DispatchWorker(row.Rank, DiskOf(workerId, row.MinFreeBytes, row.ProtocolVersion));
     }
 
-    /// <summary>What the server last heard of a worker's disk: its free space, and the workspaces it holds — as listed on its session if it is connected, else as last measured — each with the space deleting it would free.</summary>
-    public WorkerDisk DiskOf(Guid workerId)
+    /// <summary>What the server last heard of a worker's disk: its free space, the floor it keeps, given the one set for it (<paramref name="minFreeSetting"/>, <c>Workers.MinFreeBytes</c>) and the protocol version it last connected with (<see cref="WorkerFloor.Of"/>), and the workspaces it holds — as listed on its session if it is connected, else as last measured — each with the space deleting it would free.</summary>
+    private WorkerDisk DiskOf(Guid workerId, long? minFreeSetting, int? protocolVersion)
     {
         _workerUsage.TryGetValue(workerId, out var usage);
         var names = _sessions.ByWorker(workerId) is { } session
@@ -213,14 +213,24 @@ public class WorkerRepository
             : usage?.WorkspaceSizes.Keys ?? [];
         var held = names.Distinct().ToDictionary(n => n, n => usage?.WorkspaceSizes.GetValueOrDefault(n));
         var report = _workerDisk.GetValueOrDefault(workerId);
-        // A floor matters only with a report to judge free space by.
-        return new WorkerDisk(workerId, report, report?.MinFreeBytes ?? 0, held);
+        return new WorkerDisk(workerId, report, WorkerFloor.Of(report, minFreeSetting, protocolVersion), held);
     }
 
-    /// <summary>The disks of every worker the server has heard about since it started (<see cref="DiskOf"/>), connected or not: what a need is capped by, and what waking a sleeper is judged by.</summary>
-    public IReadOnlyList<WorkerDisk> GetFleetDisks()
+    /// <summary>The disks of these workers (<see cref="DiskOf"/>), with the floors set for them read in one query. A worker with no row (revoked) is taken to keep the default.</summary>
+    public async Task<IReadOnlyDictionary<Guid, WorkerDisk>> GetDisksAsync(IReadOnlyCollection<Guid> workerIds)
     {
-        return _workerDisk.Keys.Concat(_workerUsage.Keys).Concat(_sessions.All().Select(s => s.WorkerId)).Distinct().Select(DiskOf).ToList();
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+        var ids = workerIds.Distinct().ToList();
+        var rows = await db.Workers.Where(w => ids.Contains(w.Id)).Select(w => new { w.Id, w.MinFreeBytes, w.ProtocolVersion }).ToDictionaryAsync(w => w.Id);
+        return ids.ToDictionary(id => id, id => rows.TryGetValue(id, out var row) ? DiskOf(id, row.MinFreeBytes, row.ProtocolVersion) : DiskOf(id, null, null));
+    }
+
+    /// <summary>The disks of every worker the server has heard about since it started (<see cref="DiskOf"/>), connected or not: what a need is capped by.</summary>
+    public async Task<IReadOnlyList<WorkerDisk>> GetFleetDisksAsync()
+    {
+        var ids = _workerDisk.Keys.Concat(_workerUsage.Keys).Concat(_sessions.All().Select(s => s.WorkerId)).Distinct().ToList();
+        return (await GetDisksAsync(ids)).Values.ToList();
     }
 
     /// <summary>
@@ -339,6 +349,21 @@ public class WorkerRepository
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Schedule, schedule != null ? schedule.Text : null)
                 .SetProperty(w => w.ScheduleTimeZone, schedule != null ? schedule.Zone.Id : null));
+
+        return rows > 0;
+    }
+
+    /// <summary>
+    /// Writes the floor set for the worker, or null for the server's default, and nothing else. To set it use JobScheduler.SetWorkerMinFreeAsync, which validates it, keeps the write from racing a dispatch and dispatches afterwards.
+    /// </summary>
+    public async Task<bool> SetMinFreeBytesAsync(Guid workerId, long? bytes)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+
+        var rows = await db.Workers
+            .Where(w => w.Id == workerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.MinFreeBytes, bytes));
 
         return rows > 0;
     }
@@ -539,6 +564,7 @@ public class WorkerRepository
             MirrorsSizeBytes = usage?.MirrorsSizeBytes,
             UsageMeasured = usage != null,
             DiskSpace = _workerDisk.GetValueOrDefault(id),
+            MinFreeBytesSetting = w.MinFreeBytes,
             Diagnostic = diagnostic,
             BundleHash = session?.BundleHash
         };
@@ -633,6 +659,7 @@ public class WorkerRepository
                 MirrorsSizeBytes = usage?.MirrorsSizeBytes,
                 UsageMeasured = usage != null,
                 DiskSpace = _workerDisk.GetValueOrDefault(w.Id),
+                MinFreeBytesSetting = w.MinFreeBytes,
                 Diagnostic = diagnostic,
                 BundleHash = session?.BundleHash
             };
@@ -743,10 +770,24 @@ public record WorkerView
     /// <summary>The worker's latest report of free space on its workspace filesystem; null until one arrives. Kept while the worker is away, so it may be stale then.</summary>
     public DiskSpaceReport? DiskSpace { get; init; }
 
+    /// <summary>The floor set for the worker on its page, in bytes; null for the server's default.</summary>
+    public long? MinFreeBytesSetting { get; init; }
+
+    /// <summary>The floor the worker keeps free (<see cref="WorkerFloor.Of"/>).</summary>
+    public long MinFreeBytes
+    {
+        get { return WorkerFloor.Of(DiskSpace, MinFreeBytesSetting, ProtocolVersion); }
+    }
+
+    public WorkerFloorSource MinFreeSource
+    {
+        get { return WorkerFloor.SourceOf(DiskSpace, MinFreeBytesSetting, ProtocolVersion); }
+    }
+
     /// <summary>Free space is below the floor the worker keeps.</summary>
     public bool LowOnDisk
     {
-        get { return DiskSpace != null && DiskSpace.FreeBytes < DiskSpace.MinFreeBytes; }
+        get { return DiskSpace != null && DiskSpace.FreeBytes < MinFreeBytes; }
     }
 
     /// <summary>Of the space in use, what the workspaces and mirrors don't account for: the host's own, and on a containerized worker usually Docker's images and build cache too, which deleting workspaces can't free. It includes any space the filesystem reserves for root, which isn't free to the worker either. Null until both a disk report and a usage measurement have arrived.</summary>

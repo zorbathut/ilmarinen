@@ -60,14 +60,16 @@ public class DiskSpaceTests
     }
 
     [Test]
-    public async Task Connecting_ReportsFreeSpace_AndTheFloor()
+    public async Task Connecting_ReportsFreeSpace_AndTheFloorIsTheOneSetForIt()
     {
         var workerId = await _fixture.StartWorkerAsync();
 
         var view = await WaitForFreeAsync(workerId, _fixture.WorkerDisk.FreeBytes);
 
         Assert.That(view.DiskSpace!.TotalBytes, Is.EqualTo(_fixture.WorkerDisk.TotalBytes));
-        Assert.That(view.DiskSpace.MinFreeBytes, Is.EqualTo(3 * Gb));
+        Assert.That(view.DiskSpace.MinFreeBytes, Is.Null, "it takes its floor from the server");
+        Assert.That(view.MinFreeBytes, Is.EqualTo(3 * Gb));
+        Assert.That(view.MinFreeSource, Is.EqualTo(WorkerFloorSource.Set));
         Assert.That(view.LowOnDisk, Is.False);
     }
 
@@ -97,7 +99,7 @@ public class DiskSpaceTests
     {
         WorkerView With(long free)
         {
-            return new WorkerView { Id = Guid.NewGuid(), Name = "w", Priority = new PriorityRef(Guid.NewGuid(), "p"), DiskSpace = new DiskSpaceReport { FreeBytes = free, TotalBytes = 100 * Gb, MinFreeBytes = 3 * Gb } };
+            return new WorkerView { Id = Guid.NewGuid(), Name = "w", Priority = new PriorityRef(Guid.NewGuid(), "p"), DiskSpace = new DiskSpaceReport { FreeBytes = free, TotalBytes = 100 * Gb }, MinFreeBytesSetting = 3 * Gb };
         }
 
         Assert.That(With(2 * Gb).LowOnDisk, Is.True);
@@ -113,7 +115,7 @@ public class DiskSpaceTests
             Id = Guid.NewGuid(),
             Name = "w",
             Priority = new PriorityRef(Guid.NewGuid(), "p"),
-            DiskSpace = new DiskSpaceReport { FreeBytes = 40 * Gb, TotalBytes = 100 * Gb, MinFreeBytes = Gb },
+            DiskSpace = new DiskSpaceReport { FreeBytes = 40 * Gb, TotalBytes = 100 * Gb },
             UsageMeasured = true,
             MirrorsSizeBytes = 5 * Gb,
             Workspaces = [new WorkspaceView { Name = "a", Path = "/a", LastUsed = DateTimeOffset.UtcNow, Measured = true, SizeBytes = 20 * Gb }]

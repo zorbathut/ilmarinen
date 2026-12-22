@@ -6,6 +6,7 @@
 @using Ilmarinen.Server.Services.Wake
 @using Microsoft.Extensions.DependencyInjection
 @using Microsoft.Extensions.Logging
+@using System.Globalization
 @using System.Threading
 @implements IDisposable
 @inject IServiceScopeFactory ScopeFactory
@@ -45,10 +46,7 @@
             <span class="detail-label">Disk free</span>
             <span class="detail-value">
                 <DiskFree Worker="worker" />
-                @if (worker.DiskSpace is { } disk)
-                {
-                    <span> · keeps @DisplayFormat.Size(disk.MinFreeBytes) free</span>
-                }
+                <span> · keeps @DisplayFormat.Size(worker.MinFreeBytes) free@(worker.MinFreeSource == WorkerFloorSource.Default ? " (default)" : "")</span>
                 @if (worker.OtherUseBytes is { } other)
                 {
                     <span title="Space in use that isn't workspaces or git mirrors: the host's own files and, for a containerized worker, usually Docker's images and build cache. Deleting workspaces can't free it."> · other use @DisplayFormat.Size(other)</span>
@@ -56,6 +54,29 @@
                 @if (WorkerBadge.GetStatusDetail(worker) is { } blocked)
                 {
                     <div style="color: var(--warning);">@blocked</div>
+                }
+            </span>
+
+            <span class="detail-label">Keeps free</span>
+            <span class="detail-value">
+                <input type="text" @bind="floorInput" placeholder="@FloorGb(WorkerFloor.DefaultBytes)" style="width: 6rem;"
+                       title="The free space this worker keeps on its disk, in GB: it is sent no job that would take it lower, makes room up to it before a job by deleting old workspaces, and stops a job that goes below it. Empty for the server's default." /> GB
+                <button class="btn" style="margin-left: 0.5rem;" disabled="@savingFloor" @onclick="SaveFloor">Save</button>
+                @if (floorMessage != null)
+                {
+                    <span style="margin-left: 1rem; color: @(floorMessageIsError ? "var(--error)" : "var(--text-secondary)");">@floorMessage</span>
+                }
+                @if (worker.MinFreeSource == WorkerFloorSource.Worker)
+                {
+                    <div style="color: var(--warning);">This worker is too old to take its floor from the server: it keeps the @DisplayFormat.Size(worker.MinFreeBytes) it is configured with until it updates.</div>
+                }
+                else if (worker.MinFreeSource == WorkerFloorSource.Default)
+                {
+                    <div style="color: var(--text-secondary);">The server's default. A new floor applies from the worker's next job.</div>
+                }
+                else
+                {
+                    <div style="color: var(--text-secondary);">A new floor applies from the worker's next job.</div>
                 }
             </span>
 
@@ -297,6 +318,11 @@ else
     private string? zoneInput;
     private bool scheduleLoaded;
     private bool savingSchedule;
+    private string? floorInput;
+    private bool floorLoaded;
+    private bool savingFloor;
+    private string? floorMessage;
+    private bool floorMessageIsError;
     private string? scheduleMessage;
     private bool scheduleMessageIsError;
     private static readonly IReadOnlyList<string> ZoneIds = WorkerSchedule.ZoneIds();
@@ -438,6 +464,42 @@ else
         finally
         {
             savingMac = false;
+        }
+    }
+
+    private static string FloorGb(long bytes)
+    {
+        return (bytes / (double)(1L << 30)).ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    private async Task SaveFloor()
+    {
+        if (worker == null)
+        {
+            return;
+        }
+
+        var workerId = worker.Id;
+        savingFloor = true;
+        try
+        {
+            var saved = await Scheduler.SetWorkerMinFreeAsync(workerId, floorInput);
+            (floorMessage, floorMessageIsError) = saved ? (string.IsNullOrWhiteSpace(floorInput) ? "Cleared." : "Saved.", false) : ("Worker not found.", true);
+            floorInput = floorInput?.Trim();
+            await RefreshAsync(workerId);
+        }
+        catch (InvalidSubmissionException ex)
+        {
+            (floorMessage, floorMessageIsError) = (ex.Message, true);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Setting worker {WorkerId}'s floor failed", workerId);
+            (floorMessage, floorMessageIsError) = ($"Failed to save the floor: {ex.Message}", true);
+        }
+        finally
+        {
+            savingFloor = false;
         }
     }
 
@@ -599,6 +661,11 @@ else
         {
             macInput = worker.WakeMacAddress;
             macLoaded = true;
+        }
+        if (worker != null && !floorLoaded)
+        {
+            floorInput = worker.MinFreeBytesSetting is { } setting ? FloorGb(setting) : null;
+            floorLoaded = true;
         }
         if (worker != null && !scheduleLoaded)
         {

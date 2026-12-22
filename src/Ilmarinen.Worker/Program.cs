@@ -28,11 +28,6 @@ var inUseIdleTime = Environment.GetEnvironmentVariable("ILMARINEN_IN_USE_IDLE_MI
         ? TimeSpan.FromMinutes(minutes)
         : throw new InvalidOperationException($"ILMARINEN_IN_USE_IDLE_MINUTES must be a positive number of minutes; got '{idleMinutes}'.")
     : (TimeSpan?)null;
-var minFreeBytes = Environment.GetEnvironmentVariable("ILMARINEN_MIN_FREE_GB") is { } minFreeGb
-    ? double.TryParse(minFreeGb, NumberStyles.Float, CultureInfo.InvariantCulture, out var gb) && gb >= 0
-        ? (long)(gb * 1024 * 1024 * 1024)
-        : throw new InvalidOperationException($"ILMARINEN_MIN_FREE_GB must be a number of gigabytes, 0 or more; got '{minFreeGb}'.")
-    : (long?)null;
 var pruneDanglingImages = Environment.GetEnvironmentVariable("ILMARINEN_PRUNE_DANGLING_IMAGES") is { } prune
     ? bool.TryParse(prune, out var pruneValue)
         ? pruneValue
@@ -47,7 +42,6 @@ var config = new WorkerConfig
     BundleHash = bundleHash,
     MetricsInterval = metricsInterval ?? WorkerConfig.DefaultMetricsInterval,
     InUseIdleTime = inUseIdleTime ?? WorkerConfig.DefaultInUseIdleTime,
-    MinFreeBytes = minFreeBytes ?? WorkerConfig.DefaultMinFreeBytes,
     PruneDanglingImages = pruneDanglingImages ?? WorkerConfig.DefaultPruneDanglingImages
 };
 
@@ -87,6 +81,11 @@ if (config.BundleHash != null)
     Log.Information("Running under launcher, bundle: {BundleHash}", config.BundleHash);
 }
 Log.Information("Connecting to server: {ServerUrl}", config.ServerUrl);
+// Every Docker host's compose file set this until the floor moved to the server, and a bundle update doesn't touch them, so refusing to start on it would crash-loop each of those hosts. Remove this once their compose files are updated.
+if (Environment.GetEnvironmentVariable("ILMARINEN_MIN_FREE_GB") != null)
+{
+    Log.Warning("ILMARINEN_MIN_FREE_GB is ignored: the free space a worker keeps is set on its page on the server. Remove it from this host's compose file or .env");
+}
 
 var host = builder.Build();
 // Resolved before Run(): Run disposes the host's service provider on the way out.

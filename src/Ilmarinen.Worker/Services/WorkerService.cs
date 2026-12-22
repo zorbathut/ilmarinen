@@ -737,7 +737,7 @@ public class WorkerService : BackgroundService
         var logCollector = new LogCollector(job.Id, job.AssignmentId, _sender, _logger);
         var jobLogger = new LoggerTee(_logger, logCollector);
         var metrics = StartMetrics(job.Id, job.AssignmentId);
-        await using var diskWatch = new DiskWatch(_diskSpace, _config.WorkspacePath, _config.MinFreeBytes, jobLogger);
+        await using var diskWatch = new DiskWatch(_diskSpace, _config.WorkspacePath, job.MinFreeBytes, jobLogger);
         JobRunner? runner = null;
 
         try
@@ -1180,7 +1180,7 @@ public class WorkerService : BackgroundService
     private DiskSpaceReport? ReadDiskSpace()
     {
         return _diskSpace.Read(_config.WorkspacePath) is { } reading
-            ? new DiskSpaceReport { FreeBytes = reading.FreeBytes, TotalBytes = reading.TotalBytes, MinFreeBytes = _config.MinFreeBytes }
+            ? new DiskSpaceReport { FreeBytes = reading.FreeBytes, TotalBytes = reading.TotalBytes }
             : null;
     }
 

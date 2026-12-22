@@ -48,13 +48,6 @@ public class WorkerConfig
 
     public static readonly TimeSpan DefaultInUseIdleTime = TimeSpan.FromMinutes(30);
 
-    /// <summary>
-    /// Disk space the worker keeps free on its workspace filesystem: the server sends it no job that would need it to go lower, and a running job that takes free space below it is stopped. Set via ILMARINEN_MIN_FREE_GB.
-    /// </summary>
-    public long MinFreeBytes { get; init; } = DefaultMinFreeBytes;
-
-    public const long DefaultMinFreeBytes = 5L * 1024 * 1024 * 1024;
-
     /// <summary>How often the worker sweeps its Docker daemon for what dead runs left. See CLAUDE.md "Docker cleanup".</summary>
     public TimeSpan DockerSweepInterval { get; init; } = TimeSpan.FromMinutes(10);
 

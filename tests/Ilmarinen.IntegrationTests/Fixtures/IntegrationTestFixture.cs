@@ -85,7 +85,7 @@ public class IntegrationTestFixture : IAsyncDisposable
     /// <summary>How often workers started from here on sample a job's resource use; off by default.</summary>
     public TimeSpan WorkerMetricsInterval { get; set; } = TimeSpan.Zero;
 
-    /// <summary>The floor the next worker started keeps free on its disk (<see cref="WorkerDisk"/>).</summary>
+    /// <summary>The floor the next worker started keeps free on its disk (<see cref="WorkerDisk"/>), set on the server before it starts, as an operator would set it on its page.</summary>
     public long WorkerMinFreeBytes { get; set; } = FakeDiskSpace.Gb;
 
     /// <summary>The disk of the worker started last, which a test can fill or empty.</summary>
@@ -103,8 +103,9 @@ public class IntegrationTestFixture : IAsyncDisposable
         using var scope = _factory.Services.CreateScope();
         var registrationService = scope.ServiceProvider.GetRequiredService<WorkerRegistrationService>();
         var result = await registrationService.RegisterWorkerAsync($"test-worker-{_workerCount}");
+        await scope.ServiceProvider.GetRequiredService<WorkerRepository>().SetMinFreeBytesAsync(result.WorkerId, WorkerMinFreeBytes);
 
-        _workerBuilder = new TestWorkerBuilder(WorkerUrl, result.WorkerKey, diagnostic, bundleHash) { MetricsInterval = WorkerMetricsInterval, MinFreeBytes = WorkerMinFreeBytes };
+        _workerBuilder = new TestWorkerBuilder(WorkerUrl, result.WorkerKey, diagnostic, bundleHash) { MetricsInterval = WorkerMetricsInterval };
         _workerHost = _workerBuilder.Build();
         WorkerUpdateSignal = _workerHost.Services.GetRequiredService<Ilmarinen.Worker.Services.UpdateSignal>();
         _workerCts = new CancellationTokenSource();

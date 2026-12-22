@@ -50,6 +50,7 @@ public class JobRunnerTests
         {
             Id = Guid.NewGuid(),
             AssignmentId = Guid.NewGuid(),
+            MinFreeBytes = 0,
             RepoUrl = _repoDir,
             Ref = "master",
             // Missing on purpose: the runner stops right after reporting the commit, before anything would need Docker.
@@ -97,6 +98,7 @@ public class JobRunnerTests
         {
             Id = Guid.NewGuid(),
             AssignmentId = Guid.NewGuid(),
+            MinFreeBytes = 0,
             RepoUrl = remote.Url,
             Ref = "master",
             ScriptPath = "build.csx"
