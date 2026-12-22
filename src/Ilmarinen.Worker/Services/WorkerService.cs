@@ -111,6 +111,8 @@ public class WorkerService : BackgroundService
         _lifetime = lifetime;
         _logger = logger;
         _sender = new BufferedHubSender(AuthenticatedConnection, _messageBuffer, logger);
+        // Not waited for: a deletion is asked for on the session's own inbox, which a send on a dying connection would hold up.
+        _workspaceManager.Deleted += record => TrackInFlight(_sender.SendOrBufferAsync(nameof(IWorkerHub.RecordWorkspaceDeletion), record));
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -647,7 +649,7 @@ public class WorkerService : BackgroundService
     private Task OnDeleteWorkspace(HubSession session, string name)
     {
         _logger.LogInformation("Received workspace deletion request: {WorkspaceName}", name);
-        var result = _workspaceManager.TryDelete(name);
+        var result = _workspaceManager.TryDelete(name, WorkspaceDeletionReason.Asked, job: null);
         if (session == _session)
         {
             Report(s => SendAsync(s, nameof(IWorkerHub.WorkspaceDeleted), name, result));

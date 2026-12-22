@@ -471,6 +471,22 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
         return SessionAnswer.Ok;
     }
 
+    /// <summary>A workspace the worker deleted, for the history only: it can arrive long after, so the server's list of the worker's workspaces is left alone. Taken before Resume too, which is when a worker sends what it couldn't while it was away.</summary>
+    public async Task<SessionAnswer> RecordWorkspaceDeletion(WorkspaceDeletionRecord record)
+    {
+        if (_sessions.ByConnection(Context.ConnectionId) is not { } session)
+        {
+            return SessionAnswer.Fenced;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        using (await _sessions.LockAsync(session.WorkerId))
+        {
+            await scope.ServiceProvider.GetRequiredService<RunHistoryRepository>().SaveDeletionAsync(session.WorkerId, record);
+        }
+        return SessionAnswer.Ok;
+    }
+
     /// <summary>For the worker page only: unlike workspace usage, leftovers touch neither readiness nor dispatch, so this neither dispatches nor takes the session lock.</summary>
     public SessionAnswer ReportDockerLeftovers(DockerLeftoversReport report)
     {

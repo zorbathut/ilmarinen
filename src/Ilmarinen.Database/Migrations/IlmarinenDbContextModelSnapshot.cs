@@ -496,6 +496,46 @@ namespace Ilmarinen.Database.Migrations
                     b.ToTable("Workers");
                 });
 
+            modelBuilder.Entity("Ilmarinen.Database.Entities.WorkspaceDeletion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("FreedBytesEstimate")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("LastUsed")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Reason")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("WorkerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("WorkspaceName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeletedAt");
+
+                    b.HasIndex("JobId");
+
+                    b.ToTable("WorkspaceDeletions");
+                });
+
             modelBuilder.Entity("Ilmarinen.Database.Entities.Job", b =>
                 {
                     b.HasOne("Ilmarinen.Database.Entities.Priority", "MinWorkerPriority")
@@ -612,6 +652,16 @@ namespace Ilmarinen.Database.Migrations
                         .IsRequired();
 
                     b.Navigation("Priority");
+                });
+
+            modelBuilder.Entity("Ilmarinen.Database.Entities.WorkspaceDeletion", b =>
+                {
+                    b.HasOne("Ilmarinen.Database.Entities.Job", "Job")
+                        .WithMany()
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("Job");
                 });
 #pragma warning restore 612, 618
         }

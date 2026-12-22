@@ -42,7 +42,7 @@ public sealed class RoomMaker
             else
             {
                 jobLogger.LogInformation("Deleting workspace {WorkspaceName} to make it afresh: there isn't room to reuse it", own);
-                deleted.Add((own, Delete(own, jobLogger)));
+                deleted.Add((own, Delete(own, WorkspaceDeletionReason.StartFresh, job, jobLogger)));
             }
         }
 
@@ -58,7 +58,7 @@ public sealed class RoomMaker
                 break;
             }
             jobLogger.LogInformation("Deleting workspace {WorkspaceName} (last used {LastUsed:u}, {Size} bytes) to make room: this job is expected to need {Needed:N0} bytes free", candidate.Name, candidate.LastUsed, candidate.FreedBytes?.ToString("N0") ?? "unmeasured", needed);
-            deleted.Add((candidate.Name, Delete(candidate.Name, jobLogger)));
+            deleted.Add((candidate.Name, Delete(candidate.Name, WorkspaceDeletionReason.MakeRoom, job, jobLogger)));
         }
 
         if (Free() is { } after && after < needed)
@@ -73,9 +73,9 @@ public sealed class RoomMaker
         return _disk.Read(_config.WorkspacePath)?.FreeBytes;
     }
 
-    private DeleteWorkspaceResult Delete(string name, ILogger jobLogger)
+    private DeleteWorkspaceResult Delete(string name, WorkspaceDeletionReason reason, JobAssignment job, ILogger jobLogger)
     {
-        var result = _workspaces.TryDelete(name);
+        var result = _workspaces.TryDelete(name, reason, job);
         if (result.Status != DeleteWorkspaceStatus.Success)
         {
             jobLogger.LogWarning("Couldn't delete workspace {WorkspaceName}: {Error}", name, result.Error);

@@ -104,8 +104,9 @@ public class WorkspaceManagerTests
     {
         Directory.CreateDirectory(Path.Combine(_tempDir, "active-ws"));
         _manager.SetActiveWorkspace("active-ws");
+        _manager.Deleted += _ => Assert.Fail("nothing was deleted");
 
-        var result = _manager.TryDelete("active-ws");
+        var result = _manager.TryDelete("active-ws", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.InUse));
         Assert.That(result.Error, Does.Contain("in use"));
@@ -119,7 +120,7 @@ public class WorkspaceManagerTests
         File.WriteAllText(Path.Combine(dir, "sub", "file.txt"), "x");
         File.SetAttributes(Path.Combine(dir, "sub", "file.txt"), FileAttributes.ReadOnly);
 
-        var result = _manager.TryDelete("doomed-ws");
+        var result = _manager.TryDelete("doomed-ws", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Success));
         Assert.That(Directory.Exists(dir), Is.False);
@@ -141,7 +142,7 @@ public class WorkspaceManagerTests
         File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
-            var result = _manager.TryDelete("stubborn-ws");
+            var result = _manager.TryDelete("stubborn-ws", WorkspaceDeletionReason.Asked, job: null);
 
             Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Success), "the workspace is gone, whatever became of its files: the server must drop it");
             Assert.That(Directory.Exists(dir), Is.False, "no job may find a half-deleted tree under the workspace's name");
@@ -170,7 +171,7 @@ public class WorkspaceManagerTests
         Directory.CreateSymbolicLink(Path.Combine(dir, "to-outside"), outside);
         File.CreateSymbolicLink(Path.Combine(dir, "to-precious"), precious);
 
-        Assert.That(_manager.TryDelete("linky-ws").Status, Is.EqualTo(DeleteWorkspaceStatus.Success));
+        Assert.That(_manager.TryDelete("linky-ws", WorkspaceDeletionReason.Asked, job: null).Status, Is.EqualTo(DeleteWorkspaceStatus.Success));
 
         Assert.That(Directory.Exists(dir), Is.False);
         Assert.That(File.ReadAllText(precious), Is.EqualTo("keep"));
@@ -183,7 +184,7 @@ public class WorkspaceManagerTests
         var buildDir = Path.Combine(_tempDir, Guid.NewGuid().ToString());
         Directory.CreateDirectory(buildDir);
 
-        var result = _manager.TryDelete(Path.GetFileName(buildDir));
+        var result = _manager.TryDelete(Path.GetFileName(buildDir), WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Error));
         Assert.That(Directory.Exists(buildDir), Is.True, "a running ephemeral job uses it without marking it active");
@@ -210,7 +211,9 @@ public class WorkspaceManagerTests
     [Test]
     public void TryDelete_NonExistentWorkspace_ReturnsError()
     {
-        var result = _manager.TryDelete("no-such-ws");
+        _manager.Deleted += _ => Assert.Fail("nothing was deleted");
+
+        var result = _manager.TryDelete("no-such-ws", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.NotFound));
         Assert.That(result.Error, Does.Contain("does not exist"));
@@ -219,7 +222,7 @@ public class WorkspaceManagerTests
     [Test]
     public void TryDelete_InvalidName_ReturnsError()
     {
-        var result = _manager.TryDelete("../escape");
+        var result = _manager.TryDelete("../escape", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Error));
         Assert.That(result.Error, Does.Contain("Path separators"));
@@ -232,7 +235,7 @@ public class WorkspaceManagerTests
         Directory.CreateDirectory(wsPath);
         File.WriteAllText(Path.Combine(wsPath, "file.txt"), "content");
 
-        var result = _manager.TryDelete("deletable");
+        var result = _manager.TryDelete("deletable", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Success));
         Assert.That(Directory.Exists(wsPath), Is.False);
@@ -247,7 +250,7 @@ public class WorkspaceManagerTests
         _manager.SetActiveWorkspace("was-active");
         _manager.ReleaseActiveWorkspace();
 
-        var result = _manager.TryDelete("was-active");
+        var result = _manager.TryDelete("was-active", WorkspaceDeletionReason.Asked, job: null);
 
         Assert.That(result.Status, Is.EqualTo(DeleteWorkspaceStatus.Success));
         Assert.That(Directory.Exists(wsPath), Is.False);

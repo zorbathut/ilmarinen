@@ -40,6 +40,12 @@ public class IntegrationTestFixture : IAsyncDisposable
     public IServiceProvider Services => _factory.Services;
     public string? WorkerWorkspacePath => _workerBuilder?.WorkspacePath;
 
+    /// <summary>The running worker's own workspace manager, for a deletion no request or job makes at the moment a test needs one.</summary>
+    public Ilmarinen.Worker.Services.WorkspaceManager? WorkerWorkspaces
+    {
+        get { return _workerHost?.Services.GetRequiredService<Ilmarinen.Worker.Services.WorkspaceManager>(); }
+    }
+
     /// <summary>The worker's update-exit flag, captured at worker start because RunAsync disposes the host's service provider when the worker stops — which is precisely the moment drain tests want to read it.</summary>
     public Ilmarinen.Worker.Services.UpdateSignal? WorkerUpdateSignal { get; private set; }
 

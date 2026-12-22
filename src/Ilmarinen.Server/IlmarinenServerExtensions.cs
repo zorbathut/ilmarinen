@@ -25,6 +25,7 @@ public static class IlmarinenServerExtensions
         services.AddScoped<JobRepository>();
         services.AddScoped<JobLogRepository>();
         services.AddScoped<JobMetricsRepository>();
+        services.AddScoped<RunHistoryRepository>();
         services.AddSingleton<WorkerSessions>();
         services.AddSingleton<OperatorGates>();
         services.AddSingleton<WorkerRepository>();

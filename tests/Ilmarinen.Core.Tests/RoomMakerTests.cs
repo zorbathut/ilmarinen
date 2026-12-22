@@ -1,8 +1,11 @@
+using Ilmarinen.Protocol.Requests;
 using Ilmarinen.Protocol.Responses;
+using Ilmarinen.Protocol;
 using Ilmarinen.Worker.Services;
 using Ilmarinen.Worker;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -98,6 +101,26 @@ public class RoomMakerTests
         Assert.That(deleted.Single().Result.Status, Is.EqualTo(Ilmarinen.Protocol.DeleteWorkspaceStatus.Success));
         Assert.That(Directory.Exists(Path.Combine(_root, "own")), Is.True);
         Assert.That(Directory.Exists(Path.Combine(_root, "newer")), Is.True);
+    }
+
+    [Test]
+    public async Task EachDeletion_IsRecorded_WithTheRunAndTheReason()
+    {
+        Workspace("own", 500_000, daysAgo: 1);
+        Workspace("other", 50_000, daysAgo: 7);
+        await _workspaces.MeasureUsageAsync(CancellationToken.None);
+        var records = new List<WorkspaceDeletionRecord>();
+        _workspaces.Deleted += records.Add;
+        var maker = new RoomMaker(_config, _workspaces, new Disk(_root, 500, ("own", 500_000), ("other", 50_000)));
+        var job = Job(520_000, workspace: "own", startFresh: true, reuse: 600_000);
+
+        maker.MakeRoom(job, NullLogger.Instance);
+
+        Assert.That(records.Select(r => (r.WorkspaceName, r.Reason)), Is.EqualTo(new[] { ("own", WorkspaceDeletionReason.StartFresh), ("other", WorkspaceDeletionReason.MakeRoom) }));
+        Assert.That(records.Select(r => (r.JobId, r.AssignmentId)), Is.All.EqualTo(((Guid?)job.Id, (Guid?)job.AssignmentId)));
+        Assert.That(records.Select(r => r.FreedBytesEstimate), Is.All.GreaterThanOrEqualTo(50_000));
+        Assert.That(records[1].LastUsed, Is.EqualTo(DateTimeOffset.UtcNow.AddDays(-7)).Within(TimeSpan.FromMinutes(1)));
+        Assert.That(records.Select(r => r.Id), Is.Unique);
     }
 
     [Test]

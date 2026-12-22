@@ -54,6 +54,9 @@ member Ilmarinen.Protocol.WorkerActivity.RunningJob 1
 member Ilmarinen.Protocol.WorkerHold.InUse 0
 member Ilmarinen.Protocol.WorkerHold.ShuttingDown 2
 member Ilmarinen.Protocol.WorkerHold.Sleeping 1
+member Ilmarinen.Protocol.WorkspaceDeletionReason.Asked 0
+member Ilmarinen.Protocol.WorkspaceDeletionReason.MakeRoom 1
+member Ilmarinen.Protocol.WorkspaceDeletionReason.StartFresh 2
 member Ilmarinen.Protocol.WorkspaceKind.Ephemeral 1
 member Ilmarinen.Protocol.WorkspaceKind.Named 2
 member Ilmarinen.Protocol.WorkspaceKind.Unknown 0
@@ -69,6 +72,7 @@ method hub Authenticate(Ilmarinen.Protocol.Requests.WorkerAuthenticate) -> Ilmar
 method hub Connect(Ilmarinen.Protocol.Requests.WorkerConnect) -> Ilmarinen.Protocol.Responses.AuthChallenge
 method hub DockerLeftoverDeleted(Ilmarinen.Protocol.DockerLeftoverRef, Ilmarinen.Protocol.Responses.DockerLeftoverDeleteResult) -> Ilmarinen.Protocol.SessionAnswer
 method hub Heartbeat() -> Ilmarinen.Protocol.SessionAnswer
+method hub RecordWorkspaceDeletion(Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord) -> Ilmarinen.Protocol.SessionAnswer
 method hub ReportCommit(System.Guid, System.String) -> Ilmarinen.Protocol.SessionAnswer
 method hub ReportDiagnostic(Ilmarinen.Protocol.Requests.DiagnosticReport) -> Ilmarinen.Protocol.SessionAnswer
 method hub ReportDiskSpace(Ilmarinen.Protocol.Requests.DiskSpaceReport) -> Ilmarinen.Protocol.SessionAnswer
@@ -156,6 +160,14 @@ property Ilmarinen.Protocol.Requests.WorkerState.Hold Ilmarinen.Protocol.WorkerH
 property Ilmarinen.Protocol.Requests.WorkerState.JobId System.Guid?
 property Ilmarinen.Protocol.Requests.WorkerState.Seq System.Int64 required
 property Ilmarinen.Protocol.Requests.WorkerState.Workspace System.String?
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.AssignmentId System.Guid?
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.DeletedAt System.DateTimeOffset required
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.FreedBytesEstimate System.Int64?
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.Id System.Guid required
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.JobId System.Guid?
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.LastUsed System.DateTimeOffset required
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.Reason Ilmarinen.Protocol.WorkspaceDeletionReason required
+property Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord.WorkspaceName System.String required
 property Ilmarinen.Protocol.Requests.WorkspaceUsageReport.MirrorsSizeBytes System.Int64?
 property Ilmarinen.Protocol.Requests.WorkspaceUsageReport.WorkspaceSizes System.Collections.Generic.IReadOnlyDictionary<System.String, System.Int64?> required
 property Ilmarinen.Protocol.Responses.ArtifactInfo.CreatedAt System.DateTime
@@ -211,6 +223,7 @@ type Ilmarinen.Protocol.Requests.WorkerAuthenticate up
 type Ilmarinen.Protocol.Requests.WorkerConnect up
 type Ilmarinen.Protocol.Requests.WorkerResume up
 type Ilmarinen.Protocol.Requests.WorkerState up
+type Ilmarinen.Protocol.Requests.WorkspaceDeletionRecord up
 type Ilmarinen.Protocol.Requests.WorkspaceUsageReport up
 type Ilmarinen.Protocol.Responses.ArtifactInfo down
 type Ilmarinen.Protocol.Responses.AuthChallenge down
@@ -222,4 +235,5 @@ type Ilmarinen.Protocol.Responses.WorkspaceInfo up
 type Ilmarinen.Protocol.SessionAnswer down
 type Ilmarinen.Protocol.WorkerActivity up
 type Ilmarinen.Protocol.WorkerHold up
+type Ilmarinen.Protocol.WorkspaceDeletionReason up
 type Ilmarinen.Protocol.WorkspaceKind up

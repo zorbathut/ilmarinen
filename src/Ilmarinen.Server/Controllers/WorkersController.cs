@@ -2,8 +2,10 @@ using Ilmarinen.Protocol.Requests;
 using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
 using Ilmarinen.Server.Services;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using System;
 
@@ -50,6 +52,14 @@ public class WorkersController : ControllerBase
             return NotFound(new { error = $"No worker is named '{name}'." });
         }
         return Ok(status);
+    }
+
+    /// <summary>The workspaces workers have deleted, and why, newest first. Workers before protocol v4 don't report theirs.</summary>
+    /// <param name="since">Only deletions made at or after this time.</param>
+    [HttpGet("workspace-deletions")]
+    public async Task<ActionResult<IReadOnlyList<WorkspaceDeletionInfo>>> GetWorkspaceDeletions([FromQuery, BindRequired] DateTimeOffset since, [FromServices] RunHistoryRepository history)
+    {
+        return Ok((await history.GetDeletionsAsync(since)).Select(WorkspaceDeletionInfo.From).ToList());
     }
 
     [HttpPost]

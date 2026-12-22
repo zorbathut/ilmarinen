@@ -42,6 +42,9 @@ public class WorkspaceManager
     // The latest measurement's sizes, for choosing what to delete to make room.
     private volatile IReadOnlyDictionary<string, long?> _lastSizes = new Dictionary<string, long?>();
 
+    /// <summary>Raised for every workspace deleted, once no job can reach it any more.</summary>
+    public event Action<WorkspaceDeletionRecord>? Deleted;
+
     public WorkspaceManager(WorkerConfig config, ILogger<WorkspaceManager> logger)
     {
         _config = config;
@@ -156,7 +159,8 @@ public class WorkspaceManager
     ///
     /// The tree is first moved aside, under the lock that marks a workspace active, to a dot-name listings skip, and deleted from there. So the name is free from that instant: a job starting on the workspace meanwhile makes it afresh rather than using a tree half deleted beneath it, and a delete that fails partway leaves its remains where no job looks, for <see cref="SweepDeletions"/> to clear.
     /// </summary>
-    public DeleteWorkspaceResult TryDelete(string name)
+    /// <param name="job">The job it is deleted for; null when someone asked for it.</param>
+    public DeleteWorkspaceResult TryDelete(string name, WorkspaceDeletionReason reason, JobAssignment? job)
     {
         // Validate name
         if (!WorkspaceConfig.IsValidName(name, out var validationError))
@@ -185,6 +189,7 @@ public class WorkspaceManager
             };
         }
 
+        WorkspaceDeletionRecord record;
         var doomed = Path.Combine(_config.WorkspacePath, $"{DeletingPrefix}{Guid.NewGuid():N}");
         lock (_lock)
         {
@@ -208,6 +213,17 @@ public class WorkspaceManager
 
             try
             {
+                record = new WorkspaceDeletionRecord
+                {
+                    Id = Guid.CreateVersion7(),
+                    WorkspaceName = name,
+                    DeletedAt = DateTimeOffset.UtcNow,
+                    Reason = reason,
+                    JobId = job?.Id,
+                    AssignmentId = job?.AssignmentId,
+                    FreedBytesEstimate = _lastSizes.GetValueOrDefault(name),
+                    LastUsed = Directory.GetLastWriteTimeUtc(workDir)
+                };
                 Directory.Move(workDir, doomed);
                 _deleting.Add(doomed);
             }
@@ -221,6 +237,8 @@ public class WorkspaceManager
                 };
             }
         }
+
+        Deleted?.Invoke(record);
 
         // Once moved aside the workspace is gone, whatever becomes of its tree: no job can reach it by name, so the delete has succeeded. Space the tree still holds is the sweep's to recover.
         try
