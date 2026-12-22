@@ -41,7 +41,14 @@ public class RunHistoryRepository
             WorkspaceName = outcome.DiskUse?.WorkspaceName,
             WorkspaceFresh = outcome.DiskUse?.WorkspaceFresh,
             DiskUsedBytes = outcome.DiskUse?.UsedBytes,
-            StoppedForDisk = outcome.DiskUse?.StoppedForDisk
+            StoppedForDisk = outcome.DiskUse?.StoppedForDisk,
+            FreeBytesAtStart = outcome.FreeBytesAtStart,
+            FreeBytesAtEnd = outcome.FreeBytesAtEnd,
+            SetupSeconds = outcome.Setup?.TotalSeconds,
+            MakeRoomSeconds = outcome.Setup?.MakeRoomSeconds,
+            FetchSeconds = outcome.Setup?.FetchSeconds,
+            LoadScriptSeconds = outcome.Setup?.LoadScriptSeconds,
+            CheckoutSeconds = outcome.Setup?.CheckoutSeconds
         });
         await _db.SaveChangesAsync();
     }

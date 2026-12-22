@@ -21,4 +21,11 @@ public record JobOutcome
 
     /// <summary>What the run worked in and the disk it took; set for Completed.</summary>
     public JobDiskUse? DiskUse { get; init; }
+
+    /// <summary>How long the run spent getting ready; set for Completed. Null from a worker before v4.</summary>
+    public JobSetup? Setup { get; init; }
+
+    /// <summary>Free space as the job arrived, before any was made for it, and after the run had cleaned up behind it. Null when it couldn't be read, and from a worker before v4.</summary>
+    public long? FreeBytesAtStart { get; init; }
+    public long? FreeBytesAtEnd { get; init; }
 }

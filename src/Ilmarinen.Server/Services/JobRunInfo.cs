@@ -19,6 +19,13 @@ public record JobRunInfo
     public bool? WorkspaceFresh { get; init; }
     public long? DiskUsedBytes { get; init; }
     public bool? StoppedForDisk { get; init; }
+    public long? FreeBytesAtStart { get; init; }
+    public long? FreeBytesAtEnd { get; init; }
+    public double? SetupSeconds { get; init; }
+    public double? MakeRoomSeconds { get; init; }
+    public double? FetchSeconds { get; init; }
+    public double? LoadScriptSeconds { get; init; }
+    public double? CheckoutSeconds { get; init; }
 
     public static JobRunInfo From(JobRun run)
     {
@@ -35,7 +42,14 @@ public record JobRunInfo
             WorkspaceName = run.WorkspaceName,
             WorkspaceFresh = run.WorkspaceFresh,
             DiskUsedBytes = run.DiskUsedBytes,
-            StoppedForDisk = run.StoppedForDisk
+            StoppedForDisk = run.StoppedForDisk,
+            FreeBytesAtStart = run.FreeBytesAtStart,
+            FreeBytesAtEnd = run.FreeBytesAtEnd,
+            SetupSeconds = run.SetupSeconds,
+            MakeRoomSeconds = run.MakeRoomSeconds,
+            FetchSeconds = run.FetchSeconds,
+            LoadScriptSeconds = run.LoadScriptSeconds,
+            CheckoutSeconds = run.CheckoutSeconds
         };
     }
 }

@@ -735,6 +735,8 @@ public class WorkerService : BackgroundService
         await Task.Yield();
 
         var startTime = DateTime.UtcNow;
+        var setup = new SetupClock(TimeProvider.System);
+        var freeAtStart = _diskSpace.Read(_config.WorkspacePath)?.FreeBytes;
         var status = JobStatus.Failed;
         var logCollector = new LogCollector(job.Id, job.AssignmentId, _sender, _logger);
         var jobLogger = new LoggerTee(_logger, logCollector);
@@ -756,14 +758,17 @@ public class WorkerService : BackgroundService
                 // Keep the host from auto-suspending out from under us for as long as the job runs.
                 using var inhibitor = await _sleepInhibitor.AcquireAsync($"Ilmarinen job {job.Id}");
 
-                foreach (var (name, result) in _roomMaker.MakeRoom(job, jobLogger))
+                using (setup.Enter(SetupPhase.MakeRoom))
                 {
-                    Report(s => SendAsync(s, nameof(IWorkerHub.WorkspaceDeleted), name, result));
+                    foreach (var (name, result) in _roomMaker.MakeRoom(job, jobLogger))
+                    {
+                        Report(s => SendAsync(s, nameof(IWorkerHub.WorkspaceDeleted), name, result));
+                    }
                 }
                 // Only once there is room: a worker below its floor when the job arrived would otherwise stop it before making any, and what making room freed isn't the job's to have used.
                 diskWatch.Start();
 
-                runner = new JobRunner(_config, _workspaceManager, job, _sender, jobLogger, logCollector, metrics, TakeWorkspaceAsync);
+                runner = new JobRunner(_config, _workspaceManager, job, _sender, jobLogger, logCollector, metrics, setup, TakeWorkspaceAsync);
                 var ran = await runner.ExecuteAsync(jobCts.Token);
 
                 // A pipeline that ran to the end reports what it actually did, even if the worker is on its way out by now. One the disk watch stopped failed, whatever a step made of being stopped.
@@ -826,7 +831,7 @@ public class WorkerService : BackgroundService
                 UsedBytes = diskWatch.UsedBytes,
                 StoppedForDisk = diskWatch.StoppedForDisk
             };
-            await FinishJobAsync(job, status, DateTime.UtcNow - startTime, diskUse);
+            await FinishJobAsync(job, status, DateTime.UtcNow - startTime, diskUse, setup.Read(), freeAtStart);
         }
     }
 
@@ -874,14 +879,15 @@ public class WorkerService : BackgroundService
     }
 
     /// <summary>Records the job's outcome and goes idle in one step under the state lock, reports both, and runs any diagnostic asked for while the job ran.</summary>
-    private async Task FinishJobAsync(JobAssignment job, JobStatus status, TimeSpan duration, JobDiskUse diskUse)
+    private async Task FinishJobAsync(JobAssignment job, JobStatus status, TimeSpan duration, JobDiskUse diskUse, JobSetup setup, long? freeBytesAtStart)
     {
         var workspaces = SafeDiscoverWorkspaces();
+        var freeBytesAtEnd = _diskSpace.Read(_config.WorkspacePath)?.FreeBytes;
         await _stateLock.WaitAsync();
         try
         {
             HoldIfStopping();
-            var outcome = _state.FinishJob(status, duration, workspaces, diskUse);
+            var outcome = _state.FinishJob(status, duration, workspaces, diskUse, setup, freeBytesAtStart, freeBytesAtEnd);
             _logger.LogInformation("Job {JobId} finished: {Status}", job.Id, status);
             // Ahead of the outcome, which frees the worker for its next job: the server should judge that job by the space this one left.
             ReportDiskSpace();

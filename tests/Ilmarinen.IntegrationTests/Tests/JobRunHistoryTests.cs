@@ -123,6 +123,28 @@ public class JobRunHistoryTests
         Assert.That((await _fixture.HttpClient.GetAsync("/api/jobs/runs?since=lately")).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
     }
 
+    [Test]
+    public async Task SetupAndFreeSpace_AreStored_AndMissingFromAWorkerBeforeV4()
+    {
+        var (first, firstAssignment) = await StartAsync();
+        await _worker.ReportAsync(DirectedWorker.Completed(first, firstAssignment, JobStatus.Success) with
+        {
+            Setup = new JobSetup { TotalSeconds = 10, MakeRoomSeconds = 1, FetchSeconds = 2, LoadScriptSeconds = 3 },
+            FreeBytesAtStart = 100,
+            FreeBytesAtEnd = 90
+        });
+        await _worker.ReportAsync(_worker.Idle());
+        var (second, secondAssignment) = await StartAsync();
+        await _worker.ReportAsync(DirectedWorker.Completed(second, secondAssignment, JobStatus.Success));
+
+        var runs = await RunsAsync();
+        var full = runs.Single(r => r.JobId == first);
+        Assert.That((full.SetupSeconds, full.MakeRoomSeconds, full.FetchSeconds, full.LoadScriptSeconds, full.CheckoutSeconds), Is.EqualTo(((double?)10, (double?)1, (double?)2, (double?)3, (double?)null)));
+        Assert.That((full.FreeBytesAtStart, full.FreeBytesAtEnd), Is.EqualTo(((long?)100, (long?)90)));
+        var older = runs.Single(r => r.JobId == second);
+        Assert.That((older.SetupSeconds, older.FetchSeconds, older.FreeBytesAtStart, older.FreeBytesAtEnd, older.WorkspaceKind), Is.EqualTo(((double?)null, (double?)null, (long?)null, (long?)null, (WorkspaceKind?)null)));
+    }
+
     private JobScheduler Scheduler
     {
         get { return _fixture.Services.GetRequiredService<JobScheduler>(); }

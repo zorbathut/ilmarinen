@@ -104,6 +104,11 @@ property Ilmarinen.Protocol.JobDiskUse.UsedBytes System.Int64?
 property Ilmarinen.Protocol.JobDiskUse.WorkspaceFresh System.Boolean
 property Ilmarinen.Protocol.JobDiskUse.WorkspaceKind Ilmarinen.Protocol.WorkspaceKind required
 property Ilmarinen.Protocol.JobDiskUse.WorkspaceName System.String?
+property Ilmarinen.Protocol.JobSetup.CheckoutSeconds System.Double?
+property Ilmarinen.Protocol.JobSetup.FetchSeconds System.Double?
+property Ilmarinen.Protocol.JobSetup.LoadScriptSeconds System.Double?
+property Ilmarinen.Protocol.JobSetup.MakeRoomSeconds System.Double?
+property Ilmarinen.Protocol.JobSetup.TotalSeconds System.Double required
 property Ilmarinen.Protocol.Requests.DiagnosticReport.CheckedAt System.DateTime required
 property Ilmarinen.Protocol.Requests.DiagnosticReport.Status Ilmarinen.Protocol.DiagnosticStatus required
 property Ilmarinen.Protocol.Requests.DiagnosticReport.Steps System.Collections.Generic.IReadOnlyList<Ilmarinen.Protocol.DiagnosticStepResult> required
@@ -132,8 +137,11 @@ property Ilmarinen.Protocol.Requests.JobMetricsChunk.Timestamp System.DateTime r
 property Ilmarinen.Protocol.Requests.JobOutcome.AssignmentId System.Guid required
 property Ilmarinen.Protocol.Requests.JobOutcome.DiskUse Ilmarinen.Protocol.JobDiskUse?
 property Ilmarinen.Protocol.Requests.JobOutcome.Duration System.TimeSpan
+property Ilmarinen.Protocol.Requests.JobOutcome.FreeBytesAtEnd System.Int64?
+property Ilmarinen.Protocol.Requests.JobOutcome.FreeBytesAtStart System.Int64?
 property Ilmarinen.Protocol.Requests.JobOutcome.JobId System.Guid required
 property Ilmarinen.Protocol.Requests.JobOutcome.Kind Ilmarinen.Protocol.JobOutcomeKind required
+property Ilmarinen.Protocol.Requests.JobOutcome.Setup Ilmarinen.Protocol.JobSetup?
 property Ilmarinen.Protocol.Requests.JobOutcome.Status Ilmarinen.Protocol.JobStatus?
 property Ilmarinen.Protocol.Requests.JobOutcome.Workspaces System.Collections.Generic.IReadOnlyList<Ilmarinen.Protocol.Responses.WorkspaceInfo>?
 property Ilmarinen.Protocol.Requests.LogChunk.AssignmentId System.Guid?
@@ -211,6 +219,7 @@ type Ilmarinen.Protocol.DockerOwnerInfo both
 type Ilmarinen.Protocol.FailureKind up
 type Ilmarinen.Protocol.JobDiskUse up
 type Ilmarinen.Protocol.JobOutcomeKind up
+type Ilmarinen.Protocol.JobSetup up
 type Ilmarinen.Protocol.JobStatus up
 type Ilmarinen.Protocol.Requests.DiagnosticReport up
 type Ilmarinen.Protocol.Requests.DiskSpaceReport up

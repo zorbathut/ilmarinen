@@ -356,6 +356,9 @@ public class DiskRoomTests
         Assert.That(job.Status, Is.EqualTo(JobStatus.Success), "the watch starts only once room is made");
         Assert.That(job.DiskUse!.StoppedForDisk, Is.False);
         Assert.That(Directory.Exists(oldA), Is.False);
+        using var scope = _fixture.Services.CreateScope();
+        var run = (await scope.ServiceProvider.GetRequiredService<RunHistoryRepository>().GetRunsAsync(DateTimeOffset.UtcNow.AddHours(-1))).Single(r => r.JobId == job.Id);
+        Assert.That((run.FreeBytesAtStart, run.FreeBytesAtEnd), Is.EqualTo(((long?)(Gb / 2), (long?)(20 * Gb))), "before making room, and after the run");
     }
 
     [Test]
@@ -381,6 +384,16 @@ public class DiskRoomTests
         Assert.That(Directory.Exists(Path.Combine(root, "old-b")), Is.True, "deleting the first was enough");
         Assert.That(Directory.Exists(Path.Combine(root, "big-ws")), Is.True);
         await WaitForWorkerAsync(workerId, v => !v.Workspaces.Any(w => w.Name == "old-a"), "the server forgetting the deleted workspace");
+
+        using var scope = _fixture.Services.CreateScope();
+        var history = scope.ServiceProvider.GetRequiredService<RunHistoryRepository>();
+        var run = (await history.GetRunsAsync(DateTimeOffset.UtcNow.AddHours(-1))).Single(r => r.JobId == job.Id);
+        var phases = new[] { run.MakeRoomSeconds, run.FetchSeconds, run.LoadScriptSeconds, run.CheckoutSeconds };
+        Assert.That(phases, Has.None.Null, "a finished run went through every phase");
+        Assert.That(run.SetupSeconds, Is.GreaterThanOrEqualTo(phases.Sum()).And.LessThanOrEqualTo(run.DurationSeconds));
+        var deletion = (await history.GetDeletionsAsync(DateTimeOffset.UtcNow.AddHours(-1))).Single();
+        Assert.That((deletion.WorkspaceName, deletion.Reason, deletion.JobId, deletion.AssignmentId), Is.EqualTo(("old-a", WorkspaceDeletionReason.MakeRoom, (Guid?)job.Id, (Guid?)run.AssignmentId)));
+        Assert.That(deletion.FreedBytesEstimate, Is.GreaterThan(0));
     }
 
     [Test]

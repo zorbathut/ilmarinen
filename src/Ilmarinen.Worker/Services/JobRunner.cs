@@ -28,6 +28,7 @@ public class JobRunner
     private readonly ILogger _logger;
     private readonly LogCollector _logCollector;
     private readonly JobMetricsSampler? _metrics;
+    private readonly SetupClock _setup;
     private readonly Func<string, Task> _takeWorkspace;
     private bool _mirrorRebuilt;
 
@@ -39,6 +40,7 @@ public class JobRunner
     /// <summary>The named workspace didn't exist before this run.</summary>
     public bool WorkspaceFresh { get; private set; }
 
+    /// <param name="setup">Times the run's setup, which this finishes when the pipeline starts.</param>
     /// <param name="takeWorkspace">Takes the persistent workspace the job is about to use: marks it active, so deletes refuse it, and reports it. Called before the job touches it; <see cref="WorkspaceManager.ReleaseActiveWorkspace"/> lets it go when the job ends.</param>
     public JobRunner(
         WorkerConfig config,
@@ -48,6 +50,7 @@ public class JobRunner
         ILogger logger,
         LogCollector logCollector,
         JobMetricsSampler? metrics,
+        SetupClock setup,
         Func<string, Task> takeWorkspace)
     {
         _config = config;
@@ -57,6 +60,7 @@ public class JobRunner
         _logger = logger;
         _logCollector = logCollector;
         _metrics = metrics;
+        _setup = setup;
         _takeWorkspace = takeWorkspace;
     }
 
@@ -100,6 +104,7 @@ public class JobRunner
                 onOutput: _logCollector.AsCallback(),
                 onEvent: _metrics != null ? _metrics.OnPipelineEventAsync : null);
             _metrics?.AttachPipeline(() => runner.Progress);
+            _setup.Finish();
             var success = await runner.RunAsync(prepared.Steps, cancellationToken);
 
             return success ? JobStatus.Success : JobStatus.Failed;
@@ -148,9 +153,17 @@ public class JobRunner
     {
         // 1. Fetch into the repository's mirror, pin the ref, and compile the script from that commit
         _logger.LogInformation("Fetching {RepoUrl}...", _job.RepoUrl);
-        var mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, _logger, cancellationToken);
+        string mirrorPath;
+        using (_setup.Enter(SetupPhase.Fetch))
+        {
+            mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, _logger, cancellationToken);
+        }
         cancellationToken.ThrowIfCancellationRequested();
-        var pipeline = await ReadingMirrorAsync(() => LoadPipelineAsync(mirrorPath), cancellationToken);
+        PipelineAtCommit pipeline;
+        using (_setup.Enter(SetupPhase.LoadScript))
+        {
+            pipeline = await ReadingMirrorAsync(() => LoadPipelineAsync(mirrorPath), cancellationToken);
+        }
         var commitSha = pipeline.CommitSha;
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -170,6 +183,7 @@ public class JobRunner
         }
 
         // 2. Ready the working directory
+        using var checkout = _setup.Enter(SetupPhase.Checkout);
         if (workspaceConfig == null)
         {
             WorkspaceKind = WorkspaceKind.Ephemeral;
@@ -241,7 +255,10 @@ public class JobRunner
         {
             _logger.LogWarning(ex, "Reading the mirror of {RepoUrl} failed; rebuilding it", _job.RepoUrl);
             _mirrorRebuilt = true;
-            GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, cancellationToken);
+            using (_setup.Enter(SetupPhase.Fetch))
+            {
+                GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, cancellationToken);
+            }
             return await read();
         }
     }

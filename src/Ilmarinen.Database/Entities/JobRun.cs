@@ -29,5 +29,16 @@ public class JobRun
     public long? DiskUsedBytes { get; set; }
     public bool? StoppedForDisk { get; set; }
 
+    // Free space as the job arrived, before any was made for it, and once the run had cleaned up behind it. These and the setup times are null from a worker before protocol v4.
+    public long? FreeBytesAtStart { get; set; }
+    public long? FreeBytesAtEnd { get; set; }
+
+    // How long it spent getting ready (JobSetup): the whole, and each phase, null for one it never reached.
+    public double? SetupSeconds { get; set; }
+    public double? MakeRoomSeconds { get; set; }
+    public double? FetchSeconds { get; set; }
+    public double? LoadScriptSeconds { get; set; }
+    public double? CheckoutSeconds { get; set; }
+
     public Job? Job { get; set; }
 }

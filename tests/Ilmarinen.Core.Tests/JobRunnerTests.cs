@@ -68,6 +68,7 @@ public class JobRunnerTests
             logger,
             new LogCollector(job.Id, job.AssignmentId, sender, logger),
             metrics: null,
+            new SetupClock(TimeProvider.System),
             takeWorkspace: _ => Task.CompletedTask);
 
         await runner.ExecuteAsync();
@@ -105,6 +106,7 @@ public class JobRunnerTests
         };
         var logger = new LoggerCapture();
         var sender = new BufferedHubSender(() => null, new MessageBuffer(), logger);
+        var setup = new SetupClock(TimeProvider.System);
         var runner = new JobRunner(
             config,
             new WorkspaceManager(config, NullLogger<WorkspaceManager>.Instance),
@@ -113,6 +115,7 @@ public class JobRunnerTests
             logger,
             new LogCollector(job.Id, job.AssignmentId, sender, logger),
             metrics: null,
+            setup,
             takeWorkspace: _ => Task.CompletedTask);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         var clock = Stopwatch.StartNew();
@@ -120,6 +123,9 @@ public class JobRunnerTests
         Assert.CatchAsync<OperationCanceledException>(() => runner.ExecuteAsync(cancel.Token));
 
         Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
+        var times = setup.Read();
+        Assert.That(times.FetchSeconds, Is.GreaterThan(0), "a stalled fetch shows in the time it took");
+        Assert.That((times.LoadScriptSeconds, times.CheckoutSeconds), Is.EqualTo(((double?)null, (double?)null)), "never reached");
     }
 
     private string InitRepoWithOneCommit()

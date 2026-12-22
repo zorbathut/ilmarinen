@@ -210,6 +210,9 @@ namespace Ilmarinen.Database.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<double?>("CheckoutSeconds")
+                        .HasColumnType("double precision");
+
                     b.Property<long?>("DiskUsedBytes")
                         .HasColumnType("bigint");
 
@@ -219,11 +222,29 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<DateTime>("EndedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<double?>("FetchSeconds")
+                        .HasColumnType("double precision");
+
+                    b.Property<long?>("FreeBytesAtEnd")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("FreeBytesAtStart")
+                        .HasColumnType("bigint");
+
                     b.Property<Guid>("JobId")
                         .HasColumnType("uuid");
 
+                    b.Property<double?>("LoadScriptSeconds")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("MakeRoomSeconds")
+                        .HasColumnType("double precision");
+
                     b.Property<bool>("Punted")
                         .HasColumnType("boolean");
+
+                    b.Property<double?>("SetupSeconds")
+                        .HasColumnType("double precision");
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");

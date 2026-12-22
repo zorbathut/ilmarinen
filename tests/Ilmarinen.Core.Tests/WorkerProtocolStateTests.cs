@@ -11,6 +11,7 @@ namespace Ilmarinen.Core.Tests;
 [TestFixture]
 public class WorkerProtocolStateTests
 {
+    private static readonly JobSetup Setup = new() { TotalSeconds = 1 };
     private static readonly JobDiskUse Unknown = new() { WorkspaceKind = WorkspaceKind.Unknown };
 
     [Test]
@@ -68,7 +69,7 @@ public class WorkerProtocolStateTests
         state.Assign(job);
         var seq = state.Snapshot().Seq;
 
-        var outcome = state.FinishJob(JobStatus.Success, TimeSpan.FromSeconds(3), [], Unknown);
+        var outcome = state.FinishJob(JobStatus.Success, TimeSpan.FromSeconds(3), [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null);
 
         Assert.That(outcome.Kind, Is.EqualTo(JobOutcomeKind.Completed));
         Assert.That(outcome.Status, Is.EqualTo(JobStatus.Success));
@@ -99,7 +100,7 @@ public class WorkerProtocolStateTests
         state.SetHold(WorkerHold.InUse, true);
         Assert.That(state.Snapshot().Workspace, Is.EqualTo("ws"), "a hold doesn't end the job's use of its workspace");
 
-        state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown);
+        state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null);
         Assert.That(state.Snapshot().Workspace, Is.Null);
     }
 
@@ -116,7 +117,7 @@ public class WorkerProtocolStateTests
     {
         var state = new WorkerProtocolState();
 
-        Assert.Throws<InvalidOperationException>(() => state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown));
+        Assert.Throws<InvalidOperationException>(() => state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null));
     }
 
     [Test]
@@ -125,7 +126,7 @@ public class WorkerProtocolStateTests
         var state = new WorkerProtocolState();
         state.Assign(Assignment());
         var handBack = state.Assign(Assignment())!;
-        var completed = state.FinishJob(JobStatus.Failed, TimeSpan.Zero, [], Unknown);
+        var completed = state.FinishJob(JobStatus.Failed, TimeSpan.Zero, [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null);
 
         state.Acknowledge([handBack]);
 
@@ -165,7 +166,7 @@ public class WorkerProtocolStateTests
 
         Assert.That(state.RequestDiagnostic(), Is.False);
         Assert.That(state.TryStartDiagnostic(unprompted: false), Is.False, "not while the job runs");
-        state.FinishJob(JobStatus.Failed, TimeSpan.Zero, [], Unknown);
+        state.FinishJob(JobStatus.Failed, TimeSpan.Zero, [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null);
 
         Assert.That(state.TryStartDiagnostic(unprompted: false), Is.True);
     }
@@ -216,7 +217,7 @@ public class WorkerProtocolStateTests
             Step(() => state.TryStartDiagnostic(unprompted: true)),
             Step(() => state.FinishDiagnostic(DiagnosticStatus.Healthy)),
             Step(() => state.Assign(Assignment())),
-            Step(() => state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown))
+            Step(() => state.FinishJob(JobStatus.Success, TimeSpan.Zero, [], Unknown, Setup, freeBytesAtStart: null, freeBytesAtEnd: null))
         };
 
         Assert.That(seqs, Is.Ordered.Ascending);

@@ -17,6 +17,7 @@ An entry names the code and says what it does for older workers:
 ## Until v4 (added 2026-12-22)
 
 - `WorkerFloor.Of`: judges a worker before v4 (`WorkerFloor.TakenFromServerFromVersion`), which keeps the floor of its own `ILMARINEN_MIN_FREE_GB` and ignores `JobAssignment.MinFreeBytes`, by the floor it reports (`DiskSpaceReport.MinFreeBytes`) over the one set on the server. Going with it: the version check and its constant, the `protocolVersion` parameters of `WorkerFloor.Of`/`SourceOf` and `WorkerRepository.DiskOf`, `DiskSpaceReport.MinFreeBytes`, `WorkerFloorSource.Worker` and the worker page's "too old to take its floor" line, and the floor comparison in `WorkerRepository.SetDiskSpace`. Tests: `WorkerFloorTests.AWorkerBeforeV4_IsJudgedByTheFloorItReports`, `WorkerFloorSettingTests.AWorkerBeforeV4_KeepsTheFloorItReports_UntilItUpdates`, and the last stanza of `DiskRoomTests.ASleeper_IsJudgedByTheFloorSetForIt_OrIfOlderThanV4_TheOneItReported` (and the `OrIfOlderThanV4` in its name).
+- `RunHistoryRepository.SaveRunAsync`: stores a run whose outcome has no `JobOutcome.Setup`, for workers before v4, which don't send it. With it goes the member's nullability: it becomes set for every Completed outcome, as `DiskUse` is. (`FreeBytesAtStart` and `FreeBytesAtEnd` stay nullable: a disk can be unreadable.) Test: the older worker's half of `JobRunHistoryTests.SetupAndFreeSpace_AreStored_AndMissingFromAWorkerBeforeV4`.
 
 ## Until v3 (added 2026-12-05)
 
