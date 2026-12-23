@@ -59,6 +59,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<int>("LogSequenceBase")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("Lost")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("MinWorkerPriorityId")
                         .HasColumnType("uuid");
 

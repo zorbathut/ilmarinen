@@ -25,6 +25,10 @@
                 <span class="detail-label">Status</span>
                 <span class="detail-value">
                     <span class="status-badge status-@job.Status.ToString().ToLower()">@job.Status</span>
+                    @if (job.Lost)
+                    {
+                        <span style="margin-left: 0.5rem;" title="Its worker's process ended while the job was running, so how far it got isn't known">lost with its worker</span>
+                    }
                     @if (job.Status == JobStatus.Queued)
                     {
                         <WakingFor JobId="job.Id" />

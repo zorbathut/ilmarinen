@@ -574,7 +574,7 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Status-write-gated entry for completions the server decides on its own (a job lost with its worker's process, one whose token can't be decrypted): persist the terminal status and, if the write actually changed it, emit the completion signal. If the write is refused (the job is already terminal), the signal is suppressed and only the log buffer is flushed, so chunks streamed after the cancel still persist. EmitCompletionAsync owns the side effects themselves; CancelJobAsync calls it directly because TryCancelAsync is its own atomic terminal transition. Returns whether the status changed.
+    /// Status-write-gated entry for completions the server decides on its own (one whose token can't be decrypted): persist the terminal status and, if the write actually changed it, emit the completion signal. If the write is refused (the job is already terminal), the signal is suppressed and only the log buffer is flushed, so chunks streamed after the cancel still persist. EmitCompletionAsync owns the side effects themselves; CancelJobAsync calls it directly because TryCancelAsync is its own atomic terminal transition. Returns whether the status changed.
     /// </summary>
     public async Task<bool> CompleteJobAsync(Guid jobId, JobStatus status)
     {
@@ -595,15 +595,27 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Fails a job the worker's process died with: only while it is still Running for that worker, so a cancel that got there first stands (a server's guess must not override a person's decision, as a real outcome may). Caller holds the worker's session lock.
+    /// Fails a job the worker's process died with, saying so in its log and marking it <see cref="Database.Entities.Job.Lost"/>: only while it is still Running for that worker, so a cancel that got there first stands (a server's guess must not override a person's decision, as a real outcome may). Caller holds the worker's session lock. The line comes first, since a log's readers stop at the terminal status; a server that dies between the two writes it again when the worker next resumes.
     /// </summary>
     public async Task<bool> FailLostAsync(Guid jobId, Guid workerId)
     {
         using var scope = _scopeFactory.CreateScope();
+        // Before the line, so one is written only for a job that fails.
+        if (await scope.ServiceProvider.GetRequiredService<JobRepository>().GetAsync(jobId) is not { Status: JobStatus.Running } job || job.WorkerId != workerId)
+        {
+            return false;
+        }
+
+        await _logStream.AppendLineAsync(jobId, "The worker's process ended while this job was running, so the job failed; how far it got isn't known.");
+        return await FailUnreportedAsync(scope, jobId, workerId, lost: true);
+    }
+
+    private async Task<bool> FailUnreportedAsync(IServiceScope scope, Guid jobId, Guid workerId, bool lost)
+    {
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
 
         await _logStream.FlushJobAsync(jobId);
-        if (!await jobs.FailLostAsync(jobId, workerId))
+        if (!await jobs.FailUnreportedAsync(jobId, workerId, lost))
         {
             await _logStream.FlushAsync(jobId);
             return false;
@@ -614,7 +626,7 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Fails as lost every job still Running for a worker that no longer exists. A revoked worker can't report how its run went, and it may still be running it, so the job fails rather than run twice. A revoke the server stopped in the middle of leaves such jobs too.
+    /// Fails every job still Running for a worker that no longer exists. A revoked worker can't report how its run went, and it may still be running it, so the job fails rather than run twice. A revoke the server stopped in the middle of leaves such jobs too.
     /// </summary>
     public async Task FailOrphanedAsync()
     {
@@ -630,10 +642,10 @@ public class JobScheduler
                 {
                     continue;
                 }
-                await _logStream.AppendLineAsync(jobId, $"Its worker was revoked at or before {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC, and can't say how this run went: failed as lost.");
-                if (await FailLostAsync(jobId, workerId))
+                await _logStream.AppendLineAsync(jobId, $"Its worker was revoked at or before {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC, and can't say how this run went, so the job failed.");
+                if (await FailUnreportedAsync(scope, jobId, workerId, lost: false))
                 {
-                    _logger.LogWarning("Job {JobId} was running on worker {WorkerId}, which no longer exists; failed it as lost", jobId, workerId);
+                    _logger.LogWarning("Job {JobId} was running on worker {WorkerId}, which no longer exists; failed it", jobId, workerId);
                 }
             }
         }

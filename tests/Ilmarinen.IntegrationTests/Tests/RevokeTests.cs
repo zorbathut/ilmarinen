@@ -13,7 +13,7 @@ using System;
 namespace Ilmarinen.IntegrationTests.Tests;
 
 /// <summary>
-/// Revoking a worker that is running a job: the server can't know whether the worker stopped the run, so it fails the job as lost rather than leave it Running for a worker that can never come back, or run it twice.
+/// Revoking a worker that is running a job: the server can't know whether the worker stopped the run, so it fails the job rather than leave it Running for a worker that can never come back, or run it twice.
 /// </summary>
 [TestFixture]
 [Category("Integration")]

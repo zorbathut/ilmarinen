@@ -29,7 +29,7 @@ Two elements are kept although the model shows them saving churn rather than cor
 
 Docker leftovers are outside the model too: `ReportDockerLeftovers`, `DockerLeftoverDeleted` and the server's `DeleteDockerLeftover`/`DeleteDockerLeftovers` are accepted from the current session but touch neither readiness nor dispatch, unlike the workspace usage and deletion messages they resemble, so they take no worker lock and dispatch nothing. `RecordWorkspaceDeletion` is outside it as well: history that nothing is decided by. It takes the worker lock only so that a record sent twice is stored once.
 
-Revoking a worker is outside the model: it deletes the worker, so the server stops tracking a run the worker may still be going with, which `NoUntrackedRun` rules out for a worker that exists. The server sends `CancelJob` first and then fails the worker's running jobs as lost rather than queue them again, so a run still going can't overlap a rerun.
+Revoking a worker is outside the model: it deletes the worker, so the server stops tracking a run the worker may still be going with, which `NoUntrackedRun` rules out for a worker that exists. The server sends `CancelJob` first and then fails the worker's running jobs rather than queue them again, so a run still going can't overlap a rerun.
 
 ### Implementation obligations
 

@@ -619,7 +619,7 @@ internal class Commands
         }
 
         Console.WriteLine($"ID:         {job.Id}");
-        Console.WriteLine($"Status:     {job.Status}");
+        Console.WriteLine($"Status:     {job.Status}{(job.Lost ? " (lost with its worker)" : "")}");
         Console.WriteLine($"Repository: {job.RepoUrl}");
         Console.WriteLine($"Ref:        {job.Ref}");
         Console.WriteLine($"Worker:     {job.WorkerId?.ToString() ?? "(none)"}");

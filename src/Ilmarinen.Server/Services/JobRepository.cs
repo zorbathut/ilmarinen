@@ -435,14 +435,15 @@ public class JobRepository
         return rows > 0;
     }
 
-    /// <summary>Fails a job as lost with its worker's process, only if it is still Running for that worker.</summary>
-    public async Task<bool> FailLostAsync(Guid id, Guid workerId)
+    /// <summary>Fails a job whose worker can't say how its run went, only if it is still Running for that worker. <paramref name="lost"/> is <see cref="Job.Lost"/>.</summary>
+    public async Task<bool> FailUnreportedAsync(Guid id, Guid workerId, bool lost)
     {
         var now = DateTime.UtcNow;
         var rows = await _db.Jobs
             .Where(j => j.Id == id && j.Status == JobStatus.Running && j.WorkerId == workerId)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(j => j.Status, JobStatus.Failed)
+                .SetProperty(j => j.Lost, lost)
                 .SetProperty(j => j.CompletedAt, now)
                 .SetProperty(j => j.EncryptedGitToken, (string?)null));
 
@@ -980,6 +981,7 @@ public class JobRepository
             PipelineName = pipelineName,
             MinWorkerPriority = job.MinWorkerPriority is { } minimum ? PriorityRepository.ToRef(minimum) : null,
             PuntRequested = IsPuntPending(job),
+            Lost = job.Lost,
             Idempotent = job.Idempotent,
             Priority = PriorityRepository.ToRef(job.Priority ?? throw new InvalidOperationException("Job loaded without its priority")),
             CanRetry = canRetry,

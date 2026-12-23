@@ -340,6 +340,8 @@ curl -s "$SERVER/api/jobs/queue/estimate" | jq -r '"\(.queuedJobs) queued · ~\(
 
 While a job runs, its worker samples resource use every 2 seconds (`ILMARINEN_METRICS_INTERVAL_SECONDS` on the worker; `0` turns it off). The job page charts CPU, memory and disk over the job, with each step's start marked.
 
+A job whose worker comes back as a new process without it is *lost*: it fails, its log says so, and `lost` is true in the API. A lost job isn't queued again, even an idempotent one.
+
 - `GET /api/jobs/{id}/metrics` returns the samples as NDJSON: one versioned record per line (`Ilmarinen.Protocol.Metrics`). The records:
   - **host:** the machine;
   - **container:** each container, the first time it is seen;

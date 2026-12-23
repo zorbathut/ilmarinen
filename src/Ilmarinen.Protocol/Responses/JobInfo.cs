@@ -31,6 +31,9 @@ public record JobInfo
     public bool CanRetry { get; init; }
     public string? RetryBlockedReason { get; init; }
 
+    /// <summary>The job Failed because its worker came back as a new process without it: how far it got isn't known. Not set for one whose worker was revoked, nor for one lost before this was recorded.</summary>
+    public bool Lost { get; init; }
+
     /// <summary>What the run worked in and the disk it took; null until its worker reports it finished.</summary>
     public JobDiskUse? DiskUse { get; init; }
 
