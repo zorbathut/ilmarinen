@@ -98,12 +98,12 @@ public static class DiskEstimate
         return new DiskNeed(Math.Min(Math.Max(reuse, fetchBytes), capBytes), Math.Min(Math.Max(afresh, fetchBytes), capBytes));
     }
 
-    /// <summary>The needs of a queued script's next run on this fleet (<see cref="Need"/>), its repository's mirror being of <paramref name="mirrorBytes"/> (zero if that isn't known). Each is capped at the most room any worker the server knows of could make, by its latest readings.</summary>
-    public static DiskNeeds NeedsOnFleet(IReadOnlyList<DiskRun> newestFirst, string? ownMirror, long mirrorBytes, IReadOnlyCollection<WorkerDisk> fleet)
+    /// <summary>The needs of a queued script's next run on this fleet (<see cref="Need"/>), its repository's mirror being of <paramref name="mirrorBytes"/> (zero if that isn't known). Each is capped at the most room any worker the server knows of could make, by its latest readings, of those whose priority the job qualifies for (<paramref name="minWorkerRank"/>): room on another would never be its to have, and a need capped at it would fit none that qualifies.</summary>
+    public static DiskNeeds NeedsOnFleet(IReadOnlyList<DiskRun> newestFirst, string? ownMirror, long mirrorBytes, int? minWorkerRank, IReadOnlyCollection<DispatchWorker> fleet)
     {
         var workspace = PredictedWorkspace(newestFirst);
-        var known = workspace == null ? 0 : fleet.Select(w => w.Workspaces.GetValueOrDefault(workspace) ?? 0).DefaultIfEmpty(0).Max();
-        var best = fleet.Select(w => w.BestRoomBytes(ownMirror)).Where(r => r != null).Select(r => Math.Max(0, r!.Value)).DefaultIfEmpty(long.MaxValue).Max();
+        var known = workspace == null ? 0 : fleet.Select(w => w.Disk.Workspaces.GetValueOrDefault(workspace) ?? 0).DefaultIfEmpty(0).Max();
+        var best = fleet.Where(w => DispatchPlan.Qualifies(w.Rank, minWorkerRank)).Select(w => w.Disk.BestRoomBytes(ownMirror)).Where(r => r != null).Select(r => Math.Max(0, r!.Value)).DefaultIfEmpty(long.MaxValue).Max();
         return new DiskNeeds(Need(newestFirst, known, 0, best), Need(newestFirst, known, mirrorBytes, best));
     }
 

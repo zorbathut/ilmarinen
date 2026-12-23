@@ -445,7 +445,7 @@ public class JobRepository
     }
 
     /// <summary>The queued jobs (<see cref="GetQueuedJobsAsync"/>), each with what dispatch goes by: the workspace its script's latest runs used and the disk its next run will take on this fleet (<see cref="DiskEstimate"/>). With <paramref name="asIfQueued"/>, that job too, in the place dispatch would give it were it queued: what a punt would make of the queue.</summary>
-    public async Task<IReadOnlyList<QueuedDispatchJob>> GetQueuedForDispatchAsync(IReadOnlyCollection<WorkerDisk> fleet, Guid? asIfQueued = null)
+    public async Task<IReadOnlyList<QueuedDispatchJob>> GetQueuedForDispatchAsync(IReadOnlyCollection<DispatchWorker> fleet, Guid? asIfQueued = null)
     {
         var queued = await GetQueuedJobsAsync(asIfQueued);
         var history = await GetDiskHistoryAsync(queued.Select(j => (j.RepoUrl, j.ScriptPath)));
@@ -455,7 +455,7 @@ public class JobRepository
             {
                 var runs = history.GetValueOrDefault((j.RepoUrl, j.ScriptPath)) ?? [];
                 var mirror = MirrorId.Of(j.RepoUrl);
-                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedsOnFleet(runs, mirror, mirrorSizes.GetValueOrDefault(mirror), fleet)));
+                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedsOnFleet(runs, mirror, mirrorSizes.GetValueOrDefault(mirror), j.MinWorkerRank, fleet)));
             })
             .ToList();
     }

@@ -232,11 +232,14 @@ public class WorkerRepository
         return ids.ToDictionary(id => id, id => rows.TryGetValue(id, out var row) ? DiskOf(id, row.MinFreeBytes, row.ProtocolVersion) : DiskOf(id, null, null));
     }
 
-    /// <summary>The disks of every worker the server has heard about since it started (<see cref="DiskOf"/>), connected or not: what a need is capped by.</summary>
-    public async Task<IReadOnlyList<WorkerDisk>> GetFleetDisksAsync()
+    /// <summary>Every worker the server has heard about since it started, connected or not, as dispatch sees one: what a need is capped by. One since revoked is left out.</summary>
+    public async Task<IReadOnlyList<DispatchWorker>> GetFleetAsync()
     {
         var ids = _workerDisk.Keys.Concat(_workerUsage.Keys).Concat(_sessions.All().Select(s => s.WorkerId)).Distinct().ToList();
-        return (await GetDisksAsync(ids)).Values.ToList();
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<IlmarinenDbContext>();
+        var rows = await db.Workers.Where(w => ids.Contains(w.Id)).Select(w => new { w.Id, w.Priority!.Rank, w.MinFreeBytes, w.ProtocolVersion }).ToListAsync();
+        return rows.Select(w => new DispatchWorker(w.Rank, DiskOf(w.Id, w.MinFreeBytes, w.ProtocolVersion))).ToList();
     }
 
     /// <summary>

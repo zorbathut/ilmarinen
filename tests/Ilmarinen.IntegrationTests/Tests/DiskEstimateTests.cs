@@ -33,6 +33,20 @@ public class DiskEstimateTests
         return new WorkerDisk(Guid.NewGuid(), disk, 5 * Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb), new Dictionary<string, long?>());
     }
 
+    private static IReadOnlyCollection<DispatchWorker> Fleet(params WorkerDisk[] disks)
+    {
+        return disks.Select(d => new DispatchWorker(1, d)).ToList();
+    }
+
+    [Test]
+    public void ACap_LeavesOutWorkersOfTooLowAPriority()
+    {
+        DispatchWorker[] fleet = [new(1, Worker(500, ("ws", 70))), new(2, Worker(100))];
+
+        Assert.That(DiskEstimate.NeedsOnFleet([EphemeralRun(900)], null, 0, 2, fleet).WithMirror.FreshBytes, Is.EqualTo(95 * Gb));
+        Assert.That(DiskEstimate.NeedsOnFleet([Named("ws", 3)], null, 0, 2, fleet).WithMirror.FreshBytes, Is.EqualTo(73 * Gb), "what is known of the workspace's size still counts");
+    }
+
     [Test]
     public void PredictedWorkspace_IsTheLatestRunsWorkspace()
     {
@@ -133,13 +147,13 @@ public class DiskEstimateTests
     [Test]
     public void NeedsOnFleet_CapsAtTheMostRoomAnyWorkerCouldMake_AndKnowsTheWorkspacesSize()
     {
-        IReadOnlyCollection<WorkerDisk> fleet = [Worker(20, ("ws", 40)), Worker(100), Worker(null, ("ws", 70))];
+        IReadOnlyCollection<DispatchWorker> fleet = Fleet(Worker(20, ("ws", 40)), Worker(100), Worker(null, ("ws", 70)));
 
-        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900), Named("ws", 10)], null, 0, fleet).WithMirror;
+        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900), Named("ws", 10)], null, 0, null, fleet).WithMirror;
 
         Assert.That(need.ReuseBytes, Is.EqualTo(95 * Gb), "100 free less the 5 kept free");
         Assert.That(need.FreshBytes, Is.EqualTo(95 * Gb));
-        Assert.That(DiskEstimate.NeedsOnFleet([Named("ws", 3)], null, 0, fleet).WithMirror.FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
+        Assert.That(DiskEstimate.NeedsOnFleet([Named("ws", 3)], null, 0, null, fleet).WithMirror.FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
     }
 
     [Test]
@@ -153,7 +167,7 @@ public class DiskEstimateTests
         Assert.That(DiskEstimate.Fit(null, "elsewhere", new DiskNeed(0, 70 * Gb), worker), Is.Not.Null, "to another repository's job, both are room");
 
         // Capped by what this very job could be given, or it would never run
-        var need = DiskEstimate.NeedsOnFleet([EphemeralRun(900)], "own", 0, [worker]).WithMirror;
+        var need = DiskEstimate.NeedsOnFleet([EphemeralRun(900)], "own", 0, null, Fleet(worker)).WithMirror;
         Assert.That(need.FreshBytes, Is.EqualTo(30 * Gb));
         Assert.That(DiskEstimate.Fit(null, "own", need, worker), Is.Not.Null);
     }
@@ -179,7 +193,7 @@ public class DiskEstimateTests
         var roomy = Worker(100) with { Mirrors = none };
         var small = Worker(60) with { Mirrors = none };
 
-        var job = new DispatchJob(null, null, "own", DiskEstimate.NeedsOnFleet([EphemeralRun(scriptGb)], "own", mirrorGb * Gb, [roomy, small]));
+        var job = new DispatchJob(null, null, "own", DiskEstimate.NeedsOnFleet([EphemeralRun(scriptGb)], "own", mirrorGb * Gb, null, Fleet(roomy, small)));
 
         Assert.That(job.FitOn(roomy), Is.Not.Null);
         Assert.That(job.FitOn(small), Is.Null);
@@ -190,9 +204,9 @@ public class DiskEstimateTests
     {
         var holder = Worker(20, ("ws", 40), ("other", 30));
         var roomy = Worker(60);
-        IReadOnlyCollection<WorkerDisk> fleet = [holder, roomy];
+        WorkerDisk[] fleet = [holder, roomy];
 
-        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900, stopped: true)], null, 0, fleet).WithMirror;
+        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900, stopped: true)], null, 0, null, Fleet(fleet)).WithMirror;
 
         Assert.That(fleet.Any(w => DiskEstimate.Fit("ws", null, need, w) != null), Is.True);
     }

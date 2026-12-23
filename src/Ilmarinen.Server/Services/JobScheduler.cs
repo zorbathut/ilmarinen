@@ -95,7 +95,7 @@ public class JobScheduler
                 return;
             }
 
-            foreach (var queued in await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync()))
+            foreach (var queued in await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync()))
             {
                 var (job, wanted) = (queued.Row, queued.Dispatch);
                 if (free.Count == 0)
@@ -404,7 +404,7 @@ public class JobScheduler
         }
 
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
-        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync())).Select(q => q.Dispatch).ToList();
+        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync())).Select(q => q.Dispatch).ToList();
         var disks = await workers.GetDisksAsync(onOffer.Select(w => w.WorkerId).ToList());
         var noRoom = onOffer
             .Select(w => (w.WorkerId, NoRoom: DispatchPlan.RoomShortfall(w.Rank, disks[w.WorkerId], shown[w.WorkerId].UsageMeasured ? shown[w.WorkerId].MirrorsSizeBytes : null, queued)))
@@ -423,7 +423,7 @@ public class JobScheduler
             return [];
         }
 
-        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync())).Where(j => !priorityStuck.Contains(j.Row.Id)).OrderBy(j => j.Row.CreatedAt).ToList();
+        var queued = (await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync())).Where(j => !priorityStuck.Contains(j.Row.Id)).OrderBy(j => j.Row.CreatedAt).ToList();
         var byId = await workers.GetDisksAsync(onOffer.Select(w => w.Id).ToList());
         var disks = onOffer.Select(w => (w.Rank, Disk: byId[w.Id])).ToList();
 
@@ -864,7 +864,7 @@ public class JobScheduler
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
         var owner = await jobs.GetAssignedWorkerAsync(jobId);
-        var queue = await jobs.GetQueuedForDispatchAsync(await workers.GetFleetDisksAsync(), asIfQueued: jobId);
+        var queue = await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync(), asIfQueued: jobId);
         var punted = queue.FirstOrDefault(q => q.Row.Id == jobId);
         if (punted == null)
         {
