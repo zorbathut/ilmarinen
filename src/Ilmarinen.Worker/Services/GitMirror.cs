@@ -207,7 +207,7 @@ public static class GitMirror
     }
 
     /// <summary>
-    /// Identifies the repository a URL names: user info, scheme, a trailing slash or <c>.git</c> and the host's case don't matter, so spellings of one repository share a mirror, while paths differing in case are different repositories.
+    /// Identifies the repository a URL names: user info, scheme, a trailing slash or <c>.git</c> and the host's case don't matter, so spellings of one repository share a mirror, while paths differing in case are different repositories, and so are HTTP servers on different ports of one host.
     /// </summary>
     internal static string RepositoryKey(string url)
     {
@@ -219,7 +219,9 @@ public static class GitMirror
 
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && !uri.IsFile && uri.Host.Length > 0)
         {
-            return $"{uri.Host.ToLowerInvariant()}{uri.AbsolutePath}";
+            // Only HTTP's port tells servers apart: an SSH port is another way in to the same host's repositories
+            var port = (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && !uri.IsDefaultPort ? $":{uri.Port}" : "";
+            return $"{uri.Host.ToLowerInvariant()}{port}{uri.AbsolutePath}";
         }
 
         // scp-style `user@host:path`

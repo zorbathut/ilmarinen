@@ -443,6 +443,8 @@ public class GitMirrorTests
     [TestCase("https://github.com/Org/Repo", "https://x-access-token:secret@github.com/Org/Repo/")]
     [TestCase("git@github.com:Org/Repo.git", "ssh://git@github.com/Org/Repo")]
     [TestCase("git@github.com:Org/Repo.git", "https://github.com/Org/Repo")]
+    [TestCase("https://host:443/Org/Repo", "https://host/Org/Repo")]
+    [TestCase("ssh://git@host:2222/Org/Repo", "https://host/Org/Repo")]
     public void RepositoryKey_SameRepository(string a, string b)
     {
         Assert.That(GitMirror.RepositoryKey(a), Is.EqualTo(GitMirror.RepositoryKey(b)));
@@ -450,6 +452,8 @@ public class GitMirrorTests
 
     [TestCase("https://github.com/Org/Repo", "https://github.com/org/repo")]
     [TestCase("https://github.com/Org/Repo", "https://gitlab.com/Org/Repo")]
+    [TestCase("http://host:3000/Org/Repo", "http://host:4000/Org/Repo")]
+    [TestCase("http://host:3000/Org/Repo", "http://host/Org/Repo")]
     public void RepositoryKey_DifferentRepositories(string a, string b)
     {
         Assert.That(GitMirror.RepositoryKey(a), Is.Not.EqualTo(GitMirror.RepositoryKey(b)));
