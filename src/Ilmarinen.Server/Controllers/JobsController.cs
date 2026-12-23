@@ -115,7 +115,14 @@ public class JobsController : ControllerBase
     public async Task<ActionResult<JobInfo>> GetJob(Guid id)
     {
         var job = await _jobs.GetAsync(id);
-        return job != null ? Ok(job) : NotFound();
+        if (job == null)
+        {
+            return NotFound();
+        }
+
+        // Not while it runs: clients poll this to follow a job, and it reads the whole metrics stream
+        var finished = job.Status is JobStatus.Success or JobStatus.Failed or JobStatus.Cancelled;
+        return Ok(finished ? job with { MemoryStalls = MemoryStalls.Of(await _metrics.GetRecordsAsync(id)) } : job);
     }
 
     /// <summary>Changes a queued job's priorities: 409 once it is no longer queued, 400 for a name that isn't a priority.</summary>

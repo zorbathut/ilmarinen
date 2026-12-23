@@ -27,10 +27,14 @@ public static class MetricsRecords
         return JsonSerializer.Serialize(record, record.GetType(), Json);
     }
 
-    /// <summary>One line of the stream as its record, or null for a kind this version doesn't know (a newer worker's) or a JSON object with no kind. Throws JsonException for a line that isn't JSON.</summary>
+    /// <summary>One line of the stream as its record, or null for a kind this version doesn't know (a newer worker's) or a JSON object with no kind. Throws JsonException for a line that isn't a JSON object.</summary>
     public static MetricsRecord? Parse(string line)
     {
         using var document = JsonDocument.Parse(line);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException($"A metrics record is a JSON object, not {document.RootElement.ValueKind}.");
+        }
         if (!document.RootElement.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
         {
             return null;

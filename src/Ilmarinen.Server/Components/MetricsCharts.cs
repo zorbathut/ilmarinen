@@ -18,7 +18,7 @@ public sealed record ChartBand(double X1, double X2);
 public sealed record Chart(string Title, string Unit, double YMax, IReadOnlyList<ChartLine> Lines, IReadOnlyList<ChartMarker> Markers, IReadOnlyList<ChartBand> SharedHost);
 
 /// <summary>
-/// The job page's resource charts, drawn from a job's metrics records: CPU, memory and disk over the job's time, with each step's start marked. Everything here is layout; the page only renders it.
+/// The job page's resource charts, drawn from a job's metrics records: CPU, memory, memory stalls and disk over the job's time, with each step's start marked. Everything here is layout; the page only renders it.
 /// </summary>
 public static class MetricsCharts
 {
@@ -81,6 +81,8 @@ public static class MetricsCharts
             Make("Memory", "GiB", GiB,
                 ("Host used", "metric-host", s => memTotal is { } total && s.Host?.MemAvailableBytes is { } available ? total - available : null),
                 ("Job containers", "metric-job", s => JobContainers(s).Sum(c => c.MemBytes))),
+            Make("Memory stalls", "% of the time", 1,
+                ("Host", "metric-host", s => s.Host?.PsiMemFull)),
             Make("Disk", "MiB/s", MiB,
                 ("Read", "metric-read", s => s.Host?.DiskReadBytesPerSec),
                 ("Write", "metric-write", s => s.Host?.DiskWriteBytesPerSec)),

@@ -180,4 +180,16 @@ public class DisplayFormatTests
     {
         Assert.That(DisplayFormat.ShortRepoUrl(url), Is.EqualTo(expected));
     }
+
+    [Test]
+    public void MemoryStall_ReadsDifferently_WithAStep_AndOnASharedMachine()
+    {
+        var plain = new MemoryStall { Percent = 81.4, End = DateTimeOffset.Parse("2026-12-23T12:05:01Z") };
+
+        var texts = new[] { DisplayFormat.MemoryStall(plain), DisplayFormat.MemoryStall(plain with { Step = "test-step" }), DisplayFormat.MemoryStall(plain with { SharedWithOtherJobs = true }), DisplayFormat.LastMemoryStall(plain) };
+        Assert.That(texts, Is.Unique);
+        Assert.That(texts, Has.All.Contain("81%").And.All.Contain("12:05"));
+        Assert.That(texts[1], Does.Contain("test-step"));
+        Assert.That(DisplayFormat.MemoryStall(plain with { SharedWithOtherJobs = false }), Is.EqualTo(texts[0]));
+    }
 }

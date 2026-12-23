@@ -338,9 +338,11 @@ curl -s "$SERVER/api/jobs/queue/estimate" | jq -r '"\(.queuedJobs) queued · ~\(
 
 ### Resource Metrics
 
-While a job runs, its worker samples resource use every 2 seconds (`ILMARINEN_METRICS_INTERVAL_SECONDS` on the worker; `0` turns it off). The job page charts CPU, memory and disk over the job, with each step's start marked.
+While a job runs, its worker samples resource use every 2 seconds (`ILMARINEN_METRICS_INTERVAL_SECONDS` on the worker; `0` turns it off). The job page charts CPU, memory, memory stalls and disk over the job, with each step's start marked.
 
-A job whose worker comes back as a new process without it is *lost*: it fails, its log says so, and `lost` is true in the API. A lost job isn't queued again, even an idempotent one.
+A machine short of memory can stall: it spends its time swapping, and every task waits. The page points out a job whose machine did so for at least 40% of some minute, with the minute and the step. It's the machine's figure, so whatever else was running there counts too. Such a job is slow, but usually still succeeds. `GET /api/jobs/{id}` gives a finished job's worst minute and its last as `memoryStalls` (`percent`, `end`, `step`, `sharedWithOtherJobs`), worked out from the stored metrics, so for older jobs too; it is null where the metrics don't say, which includes sampling every 30 seconds or more.
+
+A stall can also cost the worker its process or its connection. A job whose worker comes back as a new process without it is *lost*: it fails, its log says so, and `lost` is true in the API. If the machine was stalling in the last minute the worker reported, the log says that too, as a likely reason. A lost job isn't queued again, even an idempotent one.
 
 - `GET /api/jobs/{id}/metrics` returns the samples as NDJSON: one versioned record per line (`Ilmarinen.Protocol.Metrics`). The records:
   - **host:** the machine;

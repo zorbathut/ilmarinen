@@ -37,6 +37,9 @@ public record JobInfo
     /// <summary>What the run worked in and the disk it took; null until its worker reports it finished.</summary>
     public JobDiskUse? DiskUse { get; init; }
 
+    /// <summary>How much the machine it ran on stalled for want of memory. Only from GET /api/jobs/{id} of a finished job; null otherwise, and when its metrics don't cover enough of a minute or the machine doesn't report stalls. The last few seconds' metrics can arrive just after the job has finished.</summary>
+    public JobMemoryStalls? MemoryStalls { get; init; }
+
     /// <summary>An operator has punted the current run: its worker is stopping it, and the job goes back in the queue once it has.</summary>
     public bool PuntRequested { get; init; }
 }

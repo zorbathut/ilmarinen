@@ -114,6 +114,18 @@
                     </span>
                 }
 
+                @if (memoryStalls?.WorstMinute is { Percent: >= MemoryStalls.HeavyPercent } worst)
+                {
+                    <span class="detail-label">Memory</span>
+                    <span class="detail-value" style="color: var(--warning, orange);" title="Every task with work to do was waiting for memory. That slows a job a lot, but most such jobs still succeed.">
+                        @DisplayFormat.MemoryStall(worst)
+                        @if (job.Lost && memoryStalls.LastMinute is { Percent: >= MemoryStalls.HeavyPercent } last)
+                        {
+                            <span> · @DisplayFormat.LastMemoryStall(last)</span>
+                        }
+                    </span>
+                }
+
                 <span class="detail-label">Created</span>
                 <span class="detail-value">@job.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
 
@@ -174,7 +186,7 @@
         <LogViewer @key="job.Id" JobId="@job.Id" InitialStatus="@job.Status" Class="log-embed" />
     </div>
 
-    <JobMetrics @key="job.Id" JobId="@job.Id" Status="@job.Status" />
+    <JobMetrics @key="job.Id" JobId="@job.Id" Status="@job.Status" OnMemoryStalls="ShowMemoryStalls" />
 
     <div class="card" style="margin-top: 1rem;">
         <h2 class="card-title">Artifacts</h2>
@@ -195,6 +207,8 @@ else
 }
 
 @code {
+    private JobMemoryStalls? memoryStalls;
+
     [Parameter]
     public string Id { get; set; } = "";
 
@@ -236,6 +250,7 @@ else
         job = null;
         estimate = null;
         priorityError = null;
+        memoryStalls = null;
         loading = true;
         jobGuid = Guid.TryParse(Id, out var parsed) ? parsed : default;
 
@@ -246,6 +261,15 @@ else
         }
 
         loading = false;
+    }
+
+    private void ShowMemoryStalls((Guid JobId, JobMemoryStalls? Stalls) read)
+    {
+        // A read begun for the job shown before can end after the page has moved on
+        if (read.JobId == jobGuid)
+        {
+            memoryStalls = read.Stalls;
+        }
     }
 
     private async void OnPrioritiesChanged()

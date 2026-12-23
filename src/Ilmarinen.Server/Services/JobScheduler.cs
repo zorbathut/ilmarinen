@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
@@ -20,6 +21,9 @@ public class JobScheduler
 {
     /// <summary>How many times workers may stop a job for disk before it fails: a try as predicted, one asking for twice that, and one asking for twice as much again, or for all the room there is.</summary>
     public const int MaxDiskStops = 3;
+
+    // Five minutes' as a rule, a chunk being sent every ten seconds; samples of a very crowded job network fill theirs sooner.
+    private const int LostTailChunks = 30;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly WorkerMessenger _messenger;
@@ -606,8 +610,27 @@ public class JobScheduler
             return false;
         }
 
-        await _logStream.AppendLineAsync(jobId, "The worker's process ended while this job was running, so the job failed; how far it got isn't known.");
+        var stalled = await DescribeLastMinuteAsync(scope, jobId);
+        await _logStream.AppendLineAsync(jobId, $"The worker's process ended while this job was running, so the job failed; how far it got isn't known.{stalled}");
         return await FailUnreportedAsync(scope, jobId, workerId, lost: true);
+    }
+
+    /// <summary>What to say of memory in a lost job's log: nothing unless the last minute it reported was a heavy one. The process's unsent metrics died with it, so what is stored is all there will be.</summary>
+    private async Task<string> DescribeLastMinuteAsync(IServiceScope scope, Guid jobId)
+    {
+        try
+        {
+            var records = await scope.ServiceProvider.GetRequiredService<JobMetricsRepository>().GetTailRecordsAsync(jobId, LostTailChunks);
+            return MemoryStalls.Of(records)?.LastMinute is { Percent: >= MemoryStalls.HeavyPercent } last
+                ? string.Create(CultureInfo.InvariantCulture, $" In the last minute it reported, up to {last.End.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC, its machine was stalled for want of memory {last.Percent:0}% of the time, which may be why.")
+                : "";
+        }
+        catch (Exception ex)
+        {
+            // This runs in the worker's Resume: failing it would keep the worker from ever reconnecting, over a remark in a log.
+            _logger.LogError(ex, "Could not read the metrics of job {JobId}, which was lost with its worker; its log says nothing of memory", jobId);
+            return "";
+        }
     }
 
     private async Task<bool> FailUnreportedAsync(IServiceScope scope, Guid jobId, Guid workerId, bool lost)

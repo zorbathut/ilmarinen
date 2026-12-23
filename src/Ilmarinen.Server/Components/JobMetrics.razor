@@ -1,4 +1,5 @@
 @using Ilmarinen.Protocol.Metrics
+@using Ilmarinen.Protocol.Responses
 @using Ilmarinen.Server.Services
 @using Microsoft.Extensions.DependencyInjection
 @using Microsoft.Extensions.Logging
@@ -48,7 +49,7 @@
                 </svg>
             </div>
         }
-        <div class="metrics-note">Sampled: memory can miss short spikes. Image builds and pulls show in the host figures only.</div>
+        <div class="metrics-note">Sampled: memory can miss short spikes. Image builds and pulls show in the host figures only. Memory stalls are when every task with work to do was waiting for memory.</div>
     </div>
 }
 
@@ -60,6 +61,10 @@
 
     [Parameter, EditorRequired]
     public JobStatus Status { get; set; }
+
+    /// <summary>Called with what each reading of the metrics says of memory, for the page to point out.</summary>
+    [Parameter]
+    public EventCallback<(Guid JobId, JobMemoryStalls? Stalls)> OnMemoryStalls { get; set; }
 
     private IReadOnlyList<Chart> charts = [];
     private readonly CancellationTokenSource stop = new();
@@ -113,6 +118,7 @@
             using var scope = ScopeFactory.CreateScope();
             var records = await scope.ServiceProvider.GetRequiredService<JobMetricsRepository>().GetRecordsAsync(JobId);
             charts = MetricsCharts.Build(records);
+            await OnMemoryStalls.InvokeAsync((JobId, MemoryStalls.Of(records)));
             StateHasChanged();
         }
         catch (Exception ex)

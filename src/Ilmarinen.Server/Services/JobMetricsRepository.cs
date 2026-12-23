@@ -86,15 +86,22 @@ public class JobMetricsRepository
         return (await GetChunkContentsAsync(jobId)).SelectMany(Parse).ToList();
     }
 
+    /// <summary>The records of the last <paramref name="chunks"/> chunks: the end of the stream, without reading all of it.</summary>
+    public async Task<IReadOnlyList<MetricsRecord>> GetTailRecordsAsync(Guid jobId, int chunks)
+    {
+        var last = await _db.JobMetricsBatches.Where(b => b.JobId == jobId).MaxAsync(b => (int?)b.SequenceNumber);
+        return last == null ? [] : (await GetChunkContentsAsync(jobId, from: last.Value - chunks + 1)).SelectMany(Parse).ToList();
+    }
+
     public async Task<IReadOnlyList<JobStep>> GetStepsAsync(Guid jobId)
     {
         return await _db.JobSteps.Where(s => s.JobId == jobId).OrderBy(s => s.Index).ToListAsync();
     }
 
-    private async Task<IReadOnlyList<string>> GetChunkContentsAsync(Guid jobId)
+    private async Task<IReadOnlyList<string>> GetChunkContentsAsync(Guid jobId, int from = 0)
     {
         var chunks = await _db.JobMetricsBatches
-            .Where(b => b.JobId == jobId)
+            .Where(b => b.JobId == jobId && b.SequenceNumber >= from)
             .OrderBy(b => b.SequenceNumber)
             .ThenBy(b => b.Id)
             .Select(b => new { b.SequenceNumber, b.Content })

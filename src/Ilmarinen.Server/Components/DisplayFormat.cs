@@ -36,6 +36,20 @@ public static class DisplayFormat
         };
     }
 
+    /// <summary>A heavy minute, as the job page shows it: the machine's, never the job's own, since other work on it counts too.</summary>
+    public static string MemoryStall(MemoryStall minute)
+    {
+        var step = minute.Step != null ? $", step {minute.Step}" : "";
+        var shared = minute.SharedWithOtherJobs == true ? "; another job was running on it" : "";
+        return string.Create(CultureInfo.InvariantCulture, $"machine stalled for want of memory {minute.Percent:0}% of its worst minute (to {minute.End.UtcDateTime:HH:mm} UTC{step}{shared})");
+    }
+
+    /// <summary>A lost job's last minute. The last one reported, not lived: a worker cut off from the server may have gone on for a while.</summary>
+    public static string LastMemoryStall(MemoryStall minute)
+    {
+        return string.Create(CultureInfo.InvariantCulture, $"{minute.Percent:0}% in the last minute its worker reported (to {minute.End.UtcDateTime:HH:mm} UTC), which may be why it was lost");
+    }
+
     public static string Duration(TimeSpan duration)
     {
         if (duration.TotalMinutes < 1)
