@@ -41,7 +41,7 @@ public sealed class WorkerSession
 
     public ImmutableList<WorkspaceInfo> Workspaces = ImmutableList<WorkspaceInfo>.Empty;
 
-    /// <summary>The git mirrors the worker keeps; null for a worker that doesn't list them (before protocol v5), whose mirrors can't be deleted one by one.</summary>
+    /// <summary>The git mirrors the worker keeps; null for a worker that doesn't list them (before protocol v5), whose mirrors can neither be deleted nor counted on to make room.</summary>
     public ImmutableList<MirrorInfo>? Mirrors;
 }
 

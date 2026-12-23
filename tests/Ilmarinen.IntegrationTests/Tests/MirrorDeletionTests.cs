@@ -16,7 +16,7 @@ using System;
 
 namespace Ilmarinen.IntegrationTests.Tests;
 
-/// <summary>Deleting a worker's git mirrors by hand.</summary>
+/// <summary>Deleting a worker's git mirrors by hand, and what the server takes its mirrors to be worth when it looks for room for a job.</summary>
 [TestFixture]
 [Category("Integration")]
 public class MirrorDeletionTests
@@ -63,6 +63,11 @@ public class MirrorDeletionTests
         return worker;
     }
 
+    private async Task<IReadOnlyDictionary<string, long?>> CountedAsync(DirectedWorker worker)
+    {
+        return (await Workers.GetDisksAsync([worker.WorkerId]))[worker.WorkerId].Mirrors;
+    }
+
     private Task<System.Net.Http.HttpResponseMessage> DeleteAsync(Guid workerId, string mirrorId)
     {
         return _fixture.HttpClient.DeleteAsync($"/api/workers/{workerId}/mirrors/{mirrorId}");
@@ -80,14 +85,17 @@ public class MirrorDeletionTests
     }
 
     [Test]
-    public async Task ADeletedMirror_LeavesTheServersList_EvenIfAnOlderMeasurementArrivesAfter()
+    public async Task ADeletedMirror_LeavesTheRoomTheServerCounts_EvenIfAnOlderMeasurementArrivesAfter()
     {
         var worker = await WithMirrorAsync("mirror-room");
         await worker.Hub.ReportWorkspaceUsage(Usage(Mirror, 40));
+        Assert.That(await CountedAsync(worker), Is.EqualTo(new Dictionary<string, long?> { [Mirror] = 40 * Gb }));
 
         await worker.Hub.MirrorDeleted(Mirror, Gone);
+        Assert.That(await CountedAsync(worker), Is.Empty);
 
         await worker.Hub.ReportWorkspaceUsage(Usage(Mirror, 40));
+        Assert.That(await CountedAsync(worker), Is.Empty);
         var view = (await Workers.GetByIdAsync(worker.WorkerId))!;
         Assert.That((view.Mirrors!.Count, view.ShowsMirrors), Is.EqualTo((0, false)), "though the total says there is something");
     }
@@ -124,11 +132,12 @@ public class MirrorDeletionTests
     }
 
     [Test]
-    public async Task AWorkerBeforeV5_ShowsItsMirrorsTotal_AndIsSentNoDelete()
+    public async Task AWorkerBeforeV5_HasNoMirrorsToCount_AndIsSentNoDelete()
     {
         var worker = await DirectedWorker.ReadyAsync(_fixture, "mirror-old", "conn-mirror-old", protocolVersion: 4);
         await worker.Hub.ReportWorkspaceUsage(new WorkspaceUsageReport { WorkspaceSizes = new Dictionary<string, long?>(), MirrorsSizeBytes = 40 * Gb });
 
+        Assert.That(await CountedAsync(worker), Is.Empty);
         Assert.That((await DeleteAsync(worker.WorkerId, Mirror)).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
         Assert.That((await worker.SentAsync()).Messages, Has.None.StartsWith("DeleteMirror"));
         var view = (await Workers.GetByIdAsync(worker.WorkerId))!;
@@ -189,6 +198,44 @@ public class MirrorDeletionTests
         Assert.That((await _fixture.WaitForJobCompletionAsync(jobId)).Status, Is.EqualTo(JobStatus.Success));
 
         Assert.That((await DeleteAsync(workerId, id)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+    }
+
+    [Test]
+    public async Task AQueuedJob_IsJudgedWithoutItsOwnMirrorsSpace()
+    {
+        const string repoUrl = "https://example.com/Org/Repo.git";
+        await _fixture.SubmitJobAsync(new JobSubmission { RepoUrl = repoUrl, Ref = "master", ScriptPath = "pipeline.csx" });
+
+        using var scope = _fixture.Services.CreateScope();
+        var queued = await scope.ServiceProvider.GetRequiredService<JobRepository>().GetQueuedForDispatchAsync([]);
+
+        Assert.That(queued.Single().Dispatch.Mirror, Is.EqualTo(MirrorId.Of(repoUrl)));
+    }
+
+    [Test]
+    public async Task AMirrorDeletedToMakeRoom_IsReportedAndRecordedAsAMirror()
+    {
+        var workerId = await _fixture.StartWorkerAsync();
+        const string script = """
+            Step("check").Image("alpine:latest").Run(async ctx => await ctx.Exec("echo", "hi"));
+            """;
+        using var old = new TestGitRepository();
+        old.AddFile("pipeline.csx", script);
+        old.Commit("Add pipeline");
+        using var next = new TestGitRepository();
+        next.AddFile("pipeline.csx", script);
+        next.Commit("Add pipeline");
+        await RunAsync(old);
+
+        // The server last heard of plenty; the disk is below the floor until the old mirror goes
+        var oldMirror = Path.Combine(_fixture.WorkerWorkspacePath!, ".mirrors", $"{MirrorId.Of(old.Url)}.git");
+        _fixture.WorkerDisk.Follow = () => Directory.Exists(oldMirror) ? Gb / 2 : 20 * Gb;
+        await RunAsync(next);
+
+        Assert.That((await Workers.GetByIdAsync(workerId))!.Mirrors!.Select(m => m.Id), Is.EqualTo(new[] { MirrorId.Of(next.Url) }));
+        var deletion = await WaitForDeletionAsync();
+        Assert.That((deletion.MirrorId, deletion.WorkspaceName, deletion.Reason), Is.EqualTo((MirrorId.Of(old.Url), (string?)null, WorkspaceDeletionReason.MakeRoom)));
+        Assert.That(deletion.JobId, Is.Not.Null);
     }
 
     private async Task RunAsync(TestGitRepository repo)

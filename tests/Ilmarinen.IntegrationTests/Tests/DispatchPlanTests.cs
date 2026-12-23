@@ -16,26 +16,26 @@ public class DispatchPlanTests
     /// <summary>A worker whose disk isn't known yet, so it has room for anything.</summary>
     private static DispatchWorker Worker(int rank, params string[] workspaces)
     {
-        return new DispatchWorker(rank, new WorkerDisk(Guid.NewGuid(), null, Gb, workspaces.ToDictionary(n => n, _ => (long?)null)));
+        return new DispatchWorker(rank, new WorkerDisk(Guid.NewGuid(), null, Gb, workspaces.ToDictionary(n => n, _ => (long?)null), new Dictionary<string, long?>()));
     }
 
     /// <summary>A worker with this much free, keeping 1 GB free, holding these workspaces of these sizes.</summary>
     private static DispatchWorker Disk(int rank, long freeGb, params (string Name, long Gb)[] workspaces)
     {
         var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = 1000 * Gb };
-        return new DispatchWorker(rank, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => (long?)(w.Gb * Gb))));
+        return new DispatchWorker(rank, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => (long?)(w.Gb * Gb)), new Dictionary<string, long?>()));
     }
 
     private static DispatchJob Job(int? minimum, string? workspace = null, long reuseGb = 0, long freshGb = 0)
     {
-        return new DispatchJob(minimum, workspace, new DiskNeed(reuseGb * Gb, freshGb * Gb));
+        return new DispatchJob(minimum, workspace, null, new DiskNeed(reuseGb * Gb, freshGb * Gb));
     }
 
     /// <summary>A worker's disk of this size with this much free, keeping 1 GB free, holding these workspaces; what isn't free, workspaces or <paramref name="mirrorsGb"/> of mirrors is the host's other use.</summary>
     private static NoRoomWorker? RoomShortfall(long totalGb, long freeGb, long? mirrorsGb, (string Name, long? Gb)[] workspaces, params DispatchJob[] queued)
     {
         var disk = new DiskSpaceReport { FreeBytes = freeGb * Gb, TotalBytes = totalGb * Gb };
-        return DispatchPlan.RoomShortfall(1, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb)), mirrorsGb * Gb, queued);
+        return DispatchPlan.RoomShortfall(1, new WorkerDisk(Guid.NewGuid(), disk, Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb), new Dictionary<string, long?>()), mirrorsGb * Gb, queued);
     }
 
     /// <summary>A 1000 GB disk with 10 free, no workspaces and no mirrors: 990 GB of other use.</summary>
@@ -60,7 +60,7 @@ public class DispatchPlanTests
     [Test]
     public void RoomShortfall_None_WhenItsDiskIsntAllMeasured()
     {
-        Assert.That(DispatchPlan.RoomShortfall(1, new WorkerDisk(Guid.NewGuid(), null, Gb, new Dictionary<string, long?>()), 0, [Job(null, freshGb: 50)]), Is.Null, "free space unknown, so it fits");
+        Assert.That(DispatchPlan.RoomShortfall(1, new WorkerDisk(Guid.NewGuid(), null, Gb, new Dictionary<string, long?>(), new Dictionary<string, long?>()), 0, [Job(null, freshGb: 50)]), Is.Null, "free space unknown, so it fits");
         Assert.That(RoomShortfall(1000, 10, null, [], Job(null, freshGb: 50)), Is.Null, "mirrors unmeasured");
         Assert.That(RoomShortfall(1000, 10, 0, [("ws", null)], Job(null, freshGb: 50)), Is.Null, "a workspace unmeasured");
     }

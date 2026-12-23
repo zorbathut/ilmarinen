@@ -45,7 +45,7 @@ public static class WedgeEmbeds
         }
         if (noRoom > 0)
         {
-            description.Add($"{noRoom} queued {(noRoom == 1 ? "job needs" : "jobs need")} more disk space than any worker that could take {(noRoom == 1 ? "it" : "them")} has, even after deleting its workspaces. Free some space on a worker (Docker images and build cache, say).");
+            description.Add($"{noRoom} queued {(noRoom == 1 ? "job needs" : "jobs need")} more disk space than any worker that could take {(noRoom == 1 ? "it" : "them")} has, even after deleting its workspaces and git mirrors. Free some space on a worker (Docker images and build cache, say).");
         }
 
         var embed = new EmbedBuilder()

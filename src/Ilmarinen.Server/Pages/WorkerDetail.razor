@@ -60,7 +60,7 @@
             <span class="detail-label">Keeps free</span>
             <span class="detail-value">
                 <input type="text" @bind="floorInput" placeholder="@FloorGb(WorkerFloor.DefaultBytes)" style="width: 6rem;"
-                       title="The free space this worker keeps on its disk, in GB: it is sent no job that would take it lower, makes room up to it before a job by deleting old workspaces, and stops a job that goes below it. Empty for the server's default." /> GB
+                       title="The free space this worker keeps on its disk, in GB: it is sent no job that would take it lower, makes room up to it before a job by deleting old workspaces and git mirrors, and stops a job that goes below it. Empty for the server's default." /> GB
                 <button class="btn" style="margin-left: 0.5rem;" disabled="@savingFloor" @onclick="SaveFloor">Save</button>
                 @if (floorMessage != null)
                 {

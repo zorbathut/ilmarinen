@@ -22,13 +22,13 @@ public class PuntPlanTests
 
     private static DispatchJob Describe(Job job)
     {
-        return new DispatchJob(job.MinWorkerRank, null, new DiskNeed(job.NeedBytes, job.NeedBytes));
+        return new DispatchJob(job.MinWorkerRank, null, null, new DiskNeed(job.NeedBytes, job.NeedBytes));
     }
 
     private static DispatchWorker Worker(Guid id, int rank = 0, long? freeBytes = null)
     {
         var disk = freeBytes is { } free ? new DiskSpaceReport { FreeBytes = free, TotalBytes = 100 * GiB } : null;
-        return new DispatchWorker(rank, new WorkerDisk(id, disk, 0, new Dictionary<string, long?>()));
+        return new DispatchWorker(rank, new WorkerDisk(id, disk, 0, new Dictionary<string, long?>(), new Dictionary<string, long?>()));
     }
 
     private static PuntPrediction Predict(IReadOnlyList<Job> queue, IReadOnlyList<DispatchWorker> others, DispatchWorker? punterOnceIdle, bool draining = false, Job? punted = null)

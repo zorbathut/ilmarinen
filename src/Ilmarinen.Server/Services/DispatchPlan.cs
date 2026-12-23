@@ -13,8 +13,8 @@ public sealed record DispatchWorker(int Rank, WorkerDisk Disk)
     }
 }
 
-/// <summary>A queued job, as dispatch sees it: the rank of its minimum worker priority (null for none), and the persistent workspace it is expected to use and the disk it is expected to take, from its script's latest runs (<see cref="DiskEstimate"/>).</summary>
-public sealed record DispatchJob(int? MinWorkerRank, string? Workspace, DiskNeed Need);
+/// <summary>A queued job, as dispatch sees it: the rank of its minimum worker priority (null for none), the persistent workspace it is expected to use, the git mirror it needs (<see cref="Protocol.MirrorId"/>) and the disk it is expected to take, from its script's latest runs (<see cref="DiskEstimate"/>).</summary>
+public sealed record DispatchJob(int? MinWorkerRank, string? Workspace, string? Mirror, DiskNeed Need);
 
 /// <summary>A worker that would take a job but for its disk: how many queued jobs it qualifies for, none of which it has room for (some may not fit however its host is cleared); how far it is from the nearest of them; and how much of its disk is neither free, workspaces nor git mirrors, which freeing would let that one in.</summary>
 public sealed record NoRoomWorker(int Jobs, DiskGap Gap, long OtherUseBytes);
@@ -44,7 +44,7 @@ public static class DispatchPlan
     {
         return free
             .Where(w => Qualifies(w.Rank, job.MinWorkerRank))
-            .Select(w => DiskEstimate.Fit(job.Workspace, job.Need, w.Disk) is { } fit ? new DispatchPick(w, fit) : null)
+            .Select(w => DiskEstimate.Fit(job.Workspace, job.Mirror, job.Need, w.Disk) is { } fit ? new DispatchPick(w, fit) : null)
             .OfType<DispatchPick>()
             .OrderByDescending(p => p.Worker.Rank)
             .ThenByDescending(p => p.Fit.Reuses)
@@ -68,7 +68,7 @@ public static class DispatchPlan
 
         // Freeing the other use adds to the room on either way in alike, so the nearest job is the one it would let in first.
         var qualifying = queued.Where(j => Qualifies(rank, j.MinWorkerRank)).ToList();
-        var nearest = qualifying.Select(j => DiskEstimate.Gap(j.Workspace, j.Need, disk)!).MinBy(g => g.ShortBytes);
+        var nearest = qualifying.Select(j => DiskEstimate.Gap(j.Workspace, j.Mirror, j.Need, disk)!).MinBy(g => g.ShortBytes);
         if (nearest == null || nearest.ShortBytes <= 0 || nearest.ShortBytes > other)
         {
             return null;

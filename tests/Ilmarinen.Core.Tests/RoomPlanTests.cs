@@ -14,7 +14,7 @@ public class RoomPlanTests
 
     private static RoomCandidate Ws(string name, int daysAgo, long? gb)
     {
-        return new RoomCandidate(name, Now.AddDays(-daysAgo), gb * Gb);
+        return new RoomCandidate(RoomKind.Workspace, name, Now.AddDays(-daysAgo), gb * Gb);
     }
 
     [Test]

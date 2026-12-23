@@ -204,16 +204,22 @@ public class WorkerRepository
         return new DispatchWorker(row.Rank, DiskOf(workerId, row.MinFreeBytes, row.ProtocolVersion));
     }
 
-    /// <summary>What the server last heard of a worker's disk: its free space, the floor it keeps, given the one set for it (<paramref name="minFreeSetting"/>, <c>Workers.MinFreeBytes</c>) and the protocol version it last connected with (<see cref="WorkerFloor.Of"/>), and the workspaces it holds — as listed on its session if it is connected, else as last measured — each with the space deleting it would free.</summary>
+    /// <summary>What the server last heard of a worker's disk: its free space, the floor it keeps, given the one set for it (<paramref name="minFreeSetting"/>, <c>Workers.MinFreeBytes</c>) and the protocol version it last connected with (<see cref="WorkerFloor.Of"/>), and the workspaces and git mirrors it holds — as listed on its session if it is connected, else as last measured — each with the space deleting it would free.</summary>
     private WorkerDisk DiskOf(Guid workerId, long? minFreeSetting, int? protocolVersion)
     {
         _workerUsage.TryGetValue(workerId, out var usage);
-        var names = _sessions.ByWorker(workerId) is { } session
+        var session = _sessions.ByWorker(workerId);
+        var names = session != null
             ? session.Workspaces.Select(w => w.Name)
             : usage?.WorkspaceSizes.Keys ?? [];
         var held = names.Distinct().ToDictionary(n => n, n => usage?.WorkspaceSizes.GetValueOrDefault(n));
+        // By the session's list, like the workspaces: a measurement still names a mirror deleted since, whose space already counts as free
+        var mirrorIds = session != null
+            ? session.Mirrors?.Select(m => m.Id) ?? []
+            : usage?.MirrorSizes?.Keys ?? [];
+        var mirrors = mirrorIds.Distinct().ToDictionary(id => id, id => usage?.MirrorSizes?.GetValueOrDefault(id)?.FreedBytes);
         var report = _workerDisk.GetValueOrDefault(workerId);
-        return new WorkerDisk(workerId, report, WorkerFloor.Of(report, minFreeSetting, protocolVersion), held);
+        return new WorkerDisk(workerId, report, WorkerFloor.Of(report, minFreeSetting, protocolVersion), held, mirrors);
     }
 
     /// <summary>The disks of these workers (<see cref="DiskOf"/>), with the floors set for them read in one query. A worker with no row (revoked) is taken to keep the default.</summary>

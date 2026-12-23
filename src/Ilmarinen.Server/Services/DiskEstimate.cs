@@ -15,17 +15,23 @@ public sealed record DiskNeed(long ReuseBytes, long FreshBytes)
     public static readonly DiskNeed None = new(0, 0);
 }
 
-/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps (<see cref="WorkerFloor.Of"/>), and the persistent workspaces it holds with the space deleting each would free (null where unmeasured). Kept while the worker is away, so possibly stale then.</summary>
-public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces)
+/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps (<see cref="WorkerFloor.Of"/>), and the persistent workspaces (by name) and git mirrors (by <see cref="MirrorId"/>) it holds with the space deleting each would free (null where unmeasured). A worker that can't delete mirrors to make room has none here. Kept while the worker is away, so possibly stale then.</summary>
+public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces, IReadOnlyDictionary<string, long?> Mirrors)
 {
-    /// <summary>The most free space the worker could have for a job, beyond its floor, were every workspace it holds deleted.</summary>
-    public long? BestRoomBytes
+    /// <summary>The most free space the worker could have for a job of the repository <paramref name="ownMirror"/> is of, beyond its floor, were every workspace and every other mirror it holds deleted.</summary>
+    public long? BestRoomBytes(string? ownMirror)
     {
-        get { return Disk == null ? null : Disk.FreeBytes + Workspaces.Values.Sum(s => s ?? 0) - MinFreeBytes; }
+        return Disk == null ? null : Disk.FreeBytes + Workspaces.Values.Sum(s => s ?? 0) + MirrorBytes(ownMirror) - MinFreeBytes;
+    }
+
+    /// <summary>What deleting the mirrors a job may delete would free: all but its own (<paramref name="ownMirror"/>), which it needs. Unmeasured ones can't be counted on.</summary>
+    public long MirrorBytes(string? ownMirror)
+    {
+        return Mirrors.Where(m => m.Key != ownMirror).Sum(m => m.Value ?? 0);
     }
 }
 
-/// <summary>How a job would fit on a worker's disk, needing <see cref="NeededBytes"/>. <see cref="StartFresh"/>: only if the worker first deletes its own copy of the job's workspace and makes it again. <see cref="EvictBytes"/>: how much of the worker's other workspaces it would delete first. <see cref="LeftoverBytes"/>: free space beyond what the job needs and the floor, after that; negative means eviction makes the difference.</summary>
+/// <summary>How a job would fit on a worker's disk, needing <see cref="NeededBytes"/>. <see cref="StartFresh"/>: only if the worker first deletes its own copy of the job's workspace and makes it again. <see cref="EvictBytes"/>: how much of the worker's other workspaces and mirrors it would delete first. <see cref="LeftoverBytes"/>: free space beyond what the job needs and the floor, after that; negative means eviction makes the difference.</summary>
 public sealed record DiskFit(bool Reuses, bool StartFresh, long NeededBytes, long EvictBytes, long LeftoverBytes)
 {
     /// <summary>A worker whose free space isn't known yet: assumed to fit without deleting anything, and so placed after every worker known to fit that way, and before any that would have to delete. It is still told what the job needs, and makes room by its own reading.</summary>
@@ -87,31 +93,31 @@ public static class DiskEstimate
     }
 
     /// <summary>The need of a queued script's next run on this fleet (<see cref="Need"/>), capped at the most room any worker the server knows of could make, by its latest readings.</summary>
-    public static DiskNeed NeedOnFleet(IReadOnlyList<DiskRun> newestFirst, IReadOnlyCollection<WorkerDisk> fleet)
+    public static DiskNeed NeedOnFleet(IReadOnlyList<DiskRun> newestFirst, string? ownMirror, IReadOnlyCollection<WorkerDisk> fleet)
     {
         var workspace = PredictedWorkspace(newestFirst);
         var known = workspace == null ? 0 : fleet.Select(w => w.Workspaces.GetValueOrDefault(workspace) ?? 0).DefaultIfEmpty(0).Max();
-        var best = fleet.Select(w => w.BestRoomBytes).Where(r => r != null).Select(r => Math.Max(0, r!.Value)).DefaultIfEmpty(long.MaxValue).Max();
+        var best = fleet.Select(w => w.BestRoomBytes(ownMirror)).Where(r => r != null).Select(r => Math.Max(0, r!.Value)).DefaultIfEmpty(long.MaxValue).Max();
         return Need(newestFirst, known, best);
     }
 
     /// <summary>
-    /// How far a job needing <paramref name="need"/> is from fitting on this worker (<see cref="Fit"/>), on whichever way in is nearer: reusing its copy of <paramref name="workspace"/>, which has the free space and its other workspaces to go on, or making the workspace afresh, which may delete its own copy too. Null when the worker's free space isn't known.
+    /// How far a job needing <paramref name="need"/> is from fitting on this worker (<see cref="Fit"/>), on whichever way in is nearer: reusing its copy of <paramref name="workspace"/>, which has the free space, its other workspaces and its mirrors but the job's own (<paramref name="ownMirror"/>) to go on, or making the workspace afresh, which may delete its own copy too. Null when the worker's free space isn't known.
     /// </summary>
-    public static DiskGap? Gap(string? workspace, DiskNeed need, WorkerDisk worker)
+    public static DiskGap? Gap(string? workspace, string? ownMirror, DiskNeed need, WorkerDisk worker)
     {
         if (worker.Disk is not { } disk)
         {
             return null;
         }
-        var (reuse, afresh, _) = Gaps(workspace, need, worker, disk);
+        var (reuse, afresh, _) = Gaps(workspace, ownMirror, need, worker, disk);
         return reuse != null && reuse.ShortBytes <= afresh.ShortBytes ? reuse : afresh;
     }
 
     /// <summary>
-    /// Whether a job needing <paramref name="need"/> fits on this worker, and how: reusing its copy of <paramref name="workspace"/> if it holds one and there is room for that, else making the workspace afresh, deleting its own copy first if it holds one. Either way the worker may delete its other workspaces to make room. Null when it doesn't fit even then.
+    /// Whether a job needing <paramref name="need"/> fits on this worker, and how: reusing its copy of <paramref name="workspace"/> if it holds one and there is room for that, else making the workspace afresh, deleting its own copy first if it holds one. Either way the worker may delete its other workspaces, and its git mirrors but the job's own (<paramref name="ownMirror"/>), to make room. Null when it doesn't fit even then.
     /// </summary>
-    public static DiskFit? Fit(string? workspace, DiskNeed need, WorkerDisk worker)
+    public static DiskFit? Fit(string? workspace, string? ownMirror, DiskNeed need, WorkerDisk worker)
     {
         var holds = workspace != null && worker.Workspaces.ContainsKey(workspace);
         if (worker.Disk is not { } disk)
@@ -119,7 +125,7 @@ public static class DiskEstimate
             return DiskFit.Unknown(holds, need);
         }
 
-        var (reuse, afresh, own) = Gaps(workspace, need, worker, disk);
+        var (reuse, afresh, own) = Gaps(workspace, ownMirror, need, worker, disk);
         if (reuse is { ShortBytes: <= 0 })
         {
             return Fitting(reuses: true, startFresh: false, need.ReuseBytes);
@@ -140,10 +146,10 @@ public static class DiskEstimate
     }
 
     /// <summary>The two ways in: reusing the worker's copy of the workspace (null if it holds none), and making it afresh; and that copy's size. Unmeasured workspaces can't be counted on to free anything.</summary>
-    private static (DiskGap? Reuse, DiskGap Afresh, long Own) Gaps(string? workspace, DiskNeed need, WorkerDisk worker, DiskSpaceReport disk)
+    private static (DiskGap? Reuse, DiskGap Afresh, long Own) Gaps(string? workspace, string? ownMirror, DiskNeed need, WorkerDisk worker, DiskSpaceReport disk)
     {
         var holds = workspace != null && worker.Workspaces.ContainsKey(workspace);
-        var others = worker.Workspaces.Where(w => w.Key != workspace).Sum(w => w.Value ?? 0);
+        var others = worker.Workspaces.Where(w => w.Key != workspace).Sum(w => w.Value ?? 0) + worker.MirrorBytes(ownMirror);
         var own = holds ? worker.Workspaces[workspace!] ?? 0 : 0;
         var reuse = holds ? new DiskGap(need.ReuseBytes, disk.FreeBytes + others - worker.MinFreeBytes) : null;
         return (reuse, new DiskGap(need.FreshBytes, disk.FreeBytes + others + own - worker.MinFreeBytes), own);

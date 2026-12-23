@@ -772,7 +772,7 @@ public class WorkerService : BackgroundService
             using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, _stoppingToken, diskWatch.Stopping);
             try
             {
-                // A cancel can land before the job has begun; making room for it would delete workspaces for nothing
+                // A cancel can land before the job has begun; making room for it would delete workspaces and mirrors for nothing
                 jobCts.Token.ThrowIfCancellationRequested();
 
                 // Keep the host from auto-suspending out from under us for as long as the job runs.
@@ -780,9 +780,9 @@ public class WorkerService : BackgroundService
 
                 using (setup.Enter(SetupPhase.MakeRoom))
                 {
-                    foreach (var (name, result) in _roomMaker.MakeRoom(job, jobLogger))
+                    foreach (var (kind, name, result) in _roomMaker.MakeRoom(job, jobLogger))
                     {
-                        Report(s => SendAsync(s, nameof(IWorkerHub.WorkspaceDeleted), name, result));
+                        Report(s => SendAsync(s, kind == RoomKind.Mirror ? nameof(IWorkerHub.MirrorDeleted) : nameof(IWorkerHub.WorkspaceDeleted), name, result));
                     }
                 }
                 // Only once there is room: a worker below its floor when the job arrived would otherwise stop it before making any, and what making room freed isn't the job's to have used.

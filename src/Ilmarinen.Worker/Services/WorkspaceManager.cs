@@ -158,14 +158,18 @@ public class WorkspaceManager
         return new WorkspaceUsageReport { WorkspaceSizes = sizes, MirrorsSizeBytes = mirrorsSize, MirrorSizes = mirrorSizes };
     }
 
-    /// <summary>The workspaces that could be deleted to make room, each with its last measured size; all but <paramref name="keep"/>.</summary>
-    public IReadOnlyList<RoomCandidate> RoomCandidates(string? keep)
+    /// <summary>The workspaces and git mirrors that could be deleted to make room, each with the space it was last measured to free; all but <paramref name="keepWorkspace"/> and the mirror <paramref name="keepMirror"/>.</summary>
+    public IReadOnlyList<RoomCandidate> RoomCandidates(string? keepWorkspace, string keepMirror)
     {
         var sizes = _lastSizes;
-        return DiscoverWorkspaces()
-            .Where(w => w.Name != keep)
-            .Select(w => new RoomCandidate(w.Name, w.LastUsed, sizes.GetValueOrDefault(w.Name)))
-            .ToList();
+        var mirrorSizes = _lastMirrorSizes;
+        var workspaces = DiscoverWorkspaces()
+            .Where(w => w.Name != keepWorkspace)
+            .Select(w => new RoomCandidate(RoomKind.Workspace, w.Name, w.LastUsed, sizes.GetValueOrDefault(w.Name)));
+        var mirrors = DiscoverMirrors()
+            .Where(m => m.Id != keepMirror)
+            .Select(m => new RoomCandidate(RoomKind.Mirror, m.Id, m.LastUsed, mirrorSizes.GetValueOrDefault(m.Id)?.FreedBytes) { Label = m.Repository ?? m.Id });
+        return workspaces.Concat(mirrors).ToList();
     }
 
     /// <summary>

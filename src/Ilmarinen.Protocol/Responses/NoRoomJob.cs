@@ -1,6 +1,6 @@
 namespace Ilmarinen.Protocol.Responses;
 
-/// <summary>A queued job that available workers qualify for, but none of which has room for even after deleting every workspace it holds: it waits until one does. Its need is learned from its script's latest runs.</summary>
+/// <summary>A queued job that available workers qualify for, but none of which has room for even after deleting every workspace and every other repository's git mirror it holds: it waits until one does. Its need is learned from its script's latest runs.</summary>
 public record NoRoomJob
 {
     public required JobInfo Job { get; init; }

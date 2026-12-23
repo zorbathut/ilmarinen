@@ -6,10 +6,13 @@ using System.Linq;
 
 namespace Ilmarinen.Worker.Services;
 
+/// <summary>A workspace (by name) or git mirror (by id) the worker tried to delete to make room, and how that went.</summary>
+public sealed record RoomDeletion(RoomKind Kind, string Name, DeleteWorkspaceResult Result);
+
 /// <summary>
 /// Frees the disk the server expects a job to take (<see cref="JobAssignment.DiskNeededBytes"/>) plus the floor it is to keep (<see cref="JobAssignment.MinFreeBytes"/>), before anything else runs: the mirror fetch and the checkout take space too.
 ///
-/// If the server found the job fits only by making its workspace afresh, the worker first checks that against its own, fresher, reading — deleting a workspace can't be undone — and deletes its copy only if reusing it really doesn't fit. Then it deletes least-recently-used workspaces, never the job's own, as many as their measured sizes say it takes (<see cref="RoomPlan"/>). If that still isn't enough, the job runs anyway, and the disk watch stops it if it does run out.
+/// If the server found the job fits only by making its workspace afresh, the worker first checks that against its own, fresher, reading — deleting a workspace can't be undone — and deletes its copy only if reusing it really doesn't fit. Then it deletes the least recently used workspaces and git mirrors, never the job's own, as many as their measured sizes say it takes (<see cref="RoomPlan"/>). If that still isn't enough, the job runs anyway, and the disk watch stops it if it does run out.
 /// </summary>
 public sealed class RoomMaker
 {
@@ -24,16 +27,17 @@ public sealed class RoomMaker
         _disk = disk;
     }
 
-    /// <summary>Makes room for the job, writing each deletion and its reason to <paramref name="jobLogger"/>. Returns every workspace it tried to delete with how that went, for the server to hear of.</summary>
-    public IReadOnlyList<(string Name, DeleteWorkspaceResult Result)> MakeRoom(JobAssignment job, ILogger jobLogger)
+    /// <summary>Makes room for the job, writing each deletion and its reason to <paramref name="jobLogger"/>. Returns everything it tried to delete with how that went, for the server to hear of.</summary>
+    public IReadOnlyList<RoomDeletion> MakeRoom(JobAssignment job, ILogger jobLogger)
     {
-        var deleted = new List<(string, DeleteWorkspaceResult)>();
+        var deleted = new List<RoomDeletion>();
         var floor = job.MinFreeBytes;
         var needed = job.DiskNeededBytes + floor;
+        var mirror = MirrorId.Of(job.RepoUrl);
 
         if (job.StartFresh && job.PredictedWorkspace is { } own)
         {
-            var others = _workspaces.RoomCandidates(own).Sum(c => c.FreedBytes ?? 0);
+            var others = _workspaces.RoomCandidates(own, mirror).Sum(c => c.FreedBytes ?? 0);
             if (Free() is { } free && free + others >= job.DiskNeededToReuseBytes + floor)
             {
                 jobLogger.LogInformation("Reusing workspace {WorkspaceName} after all: there is room for that now", own);
@@ -42,7 +46,7 @@ public sealed class RoomMaker
             else
             {
                 jobLogger.LogInformation("Deleting workspace {WorkspaceName} to make it afresh: there isn't room to reuse it", own);
-                deleted.Add((own, Delete(own, WorkspaceDeletionReason.StartFresh, job, jobLogger)));
+                deleted.Add(Delete(RoomKind.Workspace, own, own, WorkspaceDeletionReason.StartFresh, job, jobLogger));
             }
         }
 
@@ -51,19 +55,19 @@ public sealed class RoomMaker
             return deleted;
         }
 
-        foreach (var candidate in RoomPlan.Choose(_workspaces.RoomCandidates(job.PredictedWorkspace), needed - start))
+        foreach (var candidate in RoomPlan.Choose(_workspaces.RoomCandidates(job.PredictedWorkspace, mirror), needed - start))
         {
             if (Free() >= needed)
             {
                 break;
             }
-            jobLogger.LogInformation("Deleting workspace {WorkspaceName} (last used {LastUsed:u}, {Size} bytes) to make room: this job is expected to need {Needed:N0} bytes free", candidate.Name, candidate.LastUsed, candidate.FreedBytes?.ToString("N0") ?? "unmeasured", needed);
-            deleted.Add((candidate.Name, Delete(candidate.Name, WorkspaceDeletionReason.MakeRoom, job, jobLogger)));
+            jobLogger.LogInformation("Deleting {Kind} {Name} (last used {LastUsed:u}, {Size} bytes) to make room: this job is expected to need {Needed:N0} bytes free", Describe(candidate.Kind), candidate.Label, candidate.LastUsed, candidate.FreedBytes?.ToString("N0") ?? "unmeasured", needed);
+            deleted.Add(Delete(candidate.Kind, candidate.Name, candidate.Label, WorkspaceDeletionReason.MakeRoom, job, jobLogger));
         }
 
         if (Free() is { } after && after < needed)
         {
-            jobLogger.LogWarning("Only {Free:N0} bytes are free of the {Needed:N0} this job is expected to need, and no more workspaces can be deleted; running it anyway", after, needed);
+            jobLogger.LogWarning("Only {Free:N0} bytes are free of the {Needed:N0} this job is expected to need, and no more workspaces or git mirrors can be deleted; running it anyway", after, needed);
         }
         return deleted;
     }
@@ -73,13 +77,18 @@ public sealed class RoomMaker
         return _disk.Read(_config.WorkspacePath)?.FreeBytes;
     }
 
-    private DeleteWorkspaceResult Delete(string name, WorkspaceDeletionReason reason, JobAssignment job, ILogger jobLogger)
+    private static string Describe(RoomKind kind)
     {
-        var result = _workspaces.TryDelete(name, reason, job);
+        return kind == RoomKind.Mirror ? "git mirror" : "workspace";
+    }
+
+    private RoomDeletion Delete(RoomKind kind, string name, string label, WorkspaceDeletionReason reason, JobAssignment job, ILogger jobLogger)
+    {
+        var result = kind == RoomKind.Mirror ? _workspaces.TryDeleteMirror(name, reason, job) : _workspaces.TryDelete(name, reason, job);
         if (result.Status != DeleteWorkspaceStatus.Success)
         {
-            jobLogger.LogWarning("Couldn't delete workspace {WorkspaceName}: {Error}", name, result.Error);
+            jobLogger.LogWarning("Couldn't delete {Kind} {Name}: {Error}", Describe(kind), label, result.Error);
         }
-        return result;
+        return new RoomDeletion(kind, name, result);
     }
 }

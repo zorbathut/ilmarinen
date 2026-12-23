@@ -30,7 +30,7 @@ public class DiskEstimateTests
     private static WorkerDisk Worker(long? freeGb, params (string Name, long? Gb)[] workspaces)
     {
         var disk = freeGb is { } free ? new DiskSpaceReport { FreeBytes = free * Gb, TotalBytes = 1000 * Gb } : null;
-        return new WorkerDisk(Guid.NewGuid(), disk, 5 * Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb));
+        return new WorkerDisk(Guid.NewGuid(), disk, 5 * Gb, workspaces.ToDictionary(w => w.Name, w => w.Gb * Gb), new Dictionary<string, long?>());
     }
 
     [Test]
@@ -135,11 +135,27 @@ public class DiskEstimateTests
     {
         IReadOnlyCollection<WorkerDisk> fleet = [Worker(20, ("ws", 40)), Worker(100), Worker(null, ("ws", 70))];
 
-        var need = DiskEstimate.NeedOnFleet([Named("ws", 900), Named("ws", 10)], fleet);
+        var need = DiskEstimate.NeedOnFleet([Named("ws", 900), Named("ws", 10)], null, fleet);
 
         Assert.That(need.ReuseBytes, Is.EqualTo(95 * Gb), "100 free less the 5 kept free");
         Assert.That(need.FreshBytes, Is.EqualTo(95 * Gb));
-        Assert.That(DiskEstimate.NeedOnFleet([Named("ws", 3)], fleet).FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
+        Assert.That(DiskEstimate.NeedOnFleet([Named("ws", 3)], null, fleet).FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
+    }
+
+    [Test]
+    public void OtherRepositoriesMirrors_CountAsRoom_AndTheJobsOwnNever()
+    {
+        var worker = Worker(10, ("other", 5)) with { Mirrors = new Dictionary<string, long?> { ["own"] = 40 * Gb, ["old"] = 20 * Gb, ["unmeasured"] = null } };
+
+        // 10 free + 5 + 20 - the floor of 5
+        Assert.That(DiskEstimate.Fit(null, "own", new DiskNeed(0, 30 * Gb), worker), Is.Not.Null);
+        Assert.That(DiskEstimate.Fit(null, "own", new DiskNeed(0, 31 * Gb), worker), Is.Null);
+        Assert.That(DiskEstimate.Fit(null, "elsewhere", new DiskNeed(0, 70 * Gb), worker), Is.Not.Null, "to another repository's job, both are room");
+
+        // Capped by what this very job could be given, or it would never run
+        var need = DiskEstimate.NeedOnFleet([EphemeralRun(900)], "own", [worker]);
+        Assert.That(need.FreshBytes, Is.EqualTo(30 * Gb));
+        Assert.That(DiskEstimate.Fit(null, "own", need, worker), Is.Not.Null);
     }
 
     [Test]
@@ -149,15 +165,15 @@ public class DiskEstimateTests
         var roomy = Worker(60);
         IReadOnlyCollection<WorkerDisk> fleet = [holder, roomy];
 
-        var need = DiskEstimate.NeedOnFleet([Named("ws", 900, stopped: true)], fleet);
+        var need = DiskEstimate.NeedOnFleet([Named("ws", 900, stopped: true)], null, fleet);
 
-        Assert.That(fleet.Any(w => DiskEstimate.Fit("ws", need, w) != null), Is.True);
+        Assert.That(fleet.Any(w => DiskEstimate.Fit("ws", null, need, w) != null), Is.True);
     }
 
     [Test]
     public void Fit_Reuses_WhenThereIsRoomForThat()
     {
-        var fit = DiskEstimate.Fit("ws", new DiskNeed(10 * Gb, 60 * Gb), Worker(20, ("ws", 50)));
+        var fit = DiskEstimate.Fit("ws", null, new DiskNeed(10 * Gb, 60 * Gb), Worker(20, ("ws", 50)));
 
         Assert.That(fit, Is.EqualTo(new DiskFit(Reuses: true, StartFresh: false, NeededBytes: 10 * Gb, EvictBytes: 0, LeftoverBytes: 5 * Gb)));
     }
@@ -165,7 +181,7 @@ public class DiskEstimateTests
     [Test]
     public void Fit_DeletesOtherWorkspaces_WhenItMust()
     {
-        var fit = DiskEstimate.Fit("ws", new DiskNeed(20 * Gb, 60 * Gb), Worker(10, ("ws", 50), ("other", 30)));
+        var fit = DiskEstimate.Fit("ws", null, new DiskNeed(20 * Gb, 60 * Gb), Worker(10, ("ws", 50), ("other", 30)));
 
         Assert.That(fit!.Reuses, Is.True);
         Assert.That(fit.EvictBytes, Is.EqualTo(15 * Gb));
@@ -175,7 +191,7 @@ public class DiskEstimateTests
     public void Fit_StartsFresh_WhenOnlyDeletingItsOwnCopyMakesRoom()
     {
         // The workspace has grown until reusing it leaves no room; starting over frees it all.
-        var fit = DiskEstimate.Fit("ws", new DiskNeed(10 * Gb, 30 * Gb), Worker(6, ("ws", 50)));
+        var fit = DiskEstimate.Fit("ws", null, new DiskNeed(10 * Gb, 30 * Gb), Worker(6, ("ws", 50)));
 
         Assert.That(fit!.StartFresh, Is.True);
         Assert.That(fit.Reuses, Is.False);
@@ -186,20 +202,20 @@ public class DiskEstimateTests
     [Test]
     public void Fit_NoRoomEvenAfterDeletingEverything_IsNull()
     {
-        Assert.That(DiskEstimate.Fit("ws", new DiskNeed(80 * Gb, 90 * Gb), Worker(10, ("ws", 50), ("other", 20))), Is.Null);
+        Assert.That(DiskEstimate.Fit("ws", null, new DiskNeed(80 * Gb, 90 * Gb), Worker(10, ("ws", 50), ("other", 20))), Is.Null);
     }
 
     [Test]
     public void Fit_UnmeasuredWorkspaces_CantBeCountedOn()
     {
-        Assert.That(DiskEstimate.Fit(null, new DiskNeed(0, 20 * Gb), Worker(10, ("other", null))), Is.Null);
+        Assert.That(DiskEstimate.Fit(null, null, new DiskNeed(0, 20 * Gb), Worker(10, ("other", null))), Is.Null);
     }
 
     [Test]
     public void Gap_OfAHolder_IsOnTheCheaperWayIn_AndItsRoomLeavesOutItsOwnCopy()
     {
         // Reusing: 8 needed, 5 free less the floor of 5 = 0 to be had, 8 short. Afresh: 20 needed, 5 + 10 - 5 = 10 to be had, 10 short.
-        var gap = DiskEstimate.Gap("ws", new DiskNeed(8 * Gb, 20 * Gb), Worker(5, ("ws", 10)));
+        var gap = DiskEstimate.Gap("ws", null, new DiskNeed(8 * Gb, 20 * Gb), Worker(5, ("ws", 10)));
 
         Assert.That(gap, Is.EqualTo(new DiskGap(NeededBytes: 8 * Gb, RoomBytes: 0)));
         Assert.That(gap!.ShortBytes, Is.EqualTo(8 * Gb));
@@ -209,7 +225,7 @@ public class DiskEstimateTests
     public void Gap_OfAHolder_IsAfresh_WhenThatIsShorterOfRoom()
     {
         // Reusing: 30 needed, 10 - 5 = 5 to be had, 25 short. Afresh: 40 needed, 10 + 50 - 5 = 55 to be had: it would fit.
-        var gap = DiskEstimate.Gap("ws", new DiskNeed(30 * Gb, 40 * Gb), Worker(10, ("ws", 50)));
+        var gap = DiskEstimate.Gap("ws", null, new DiskNeed(30 * Gb, 40 * Gb), Worker(10, ("ws", 50)));
 
         Assert.That(gap, Is.EqualTo(new DiskGap(NeededBytes: 40 * Gb, RoomBytes: 55 * Gb)));
     }
@@ -217,7 +233,7 @@ public class DiskEstimateTests
     [Test]
     public void Gap_OfAWorkerWithoutTheWorkspace_IsAfresh_CountingWhatDeletingTheOthersFrees()
     {
-        var gap = DiskEstimate.Gap("ws", new DiskNeed(8 * Gb, 50 * Gb), Worker(10, ("other", 20), ("unmeasured", null)));
+        var gap = DiskEstimate.Gap("ws", null, new DiskNeed(8 * Gb, 50 * Gb), Worker(10, ("other", 20), ("unmeasured", null)));
 
         Assert.That(gap, Is.EqualTo(new DiskGap(NeededBytes: 50 * Gb, RoomBytes: 25 * Gb)));
     }
@@ -225,7 +241,7 @@ public class DiskEstimateTests
     [Test]
     public void Gap_BelowTheFloor_IsShortEvenOfNothing()
     {
-        var gap = DiskEstimate.Gap(null, DiskNeed.None, Worker(3));
+        var gap = DiskEstimate.Gap(null, null, DiskNeed.None, Worker(3));
 
         Assert.That(gap!.ShortBytes, Is.EqualTo(2 * Gb));
     }
@@ -246,7 +262,7 @@ public class DiskEstimateTests
         {
             foreach (var (workspace, need, worker) in cases)
             {
-                Assert.That(DiskEstimate.Gap(workspace, need, worker)!.ShortBytes <= 0, Is.EqualTo(DiskEstimate.Fit(workspace, need, worker) != null), $"{workspace} {need} {worker.Disk!.FreeBytes / Gb} GB free");
+                Assert.That(DiskEstimate.Gap(workspace, null, need, worker)!.ShortBytes <= 0, Is.EqualTo(DiskEstimate.Fit(workspace, null, need, worker) != null), $"{workspace} {need} {worker.Disk!.FreeBytes / Gb} GB free");
             }
         });
     }
@@ -254,13 +270,13 @@ public class DiskEstimateTests
     [Test]
     public void Gap_OfAWorkerNotYetHeardFrom_IsUnknown()
     {
-        Assert.That(DiskEstimate.Gap("ws", new DiskNeed(8 * Gb, 20 * Gb), Worker(null)), Is.Null);
+        Assert.That(DiskEstimate.Gap("ws", null, new DiskNeed(8 * Gb, 20 * Gb), Worker(null)), Is.Null);
     }
 
     [Test]
     public void Fit_AWorkerNotYetHeardFrom_FitsAnything()
     {
-        var fit = DiskEstimate.Fit("ws", new DiskNeed(900 * Gb, 900 * Gb), Worker(null, ("ws", null)));
+        var fit = DiskEstimate.Fit("ws", null, new DiskNeed(900 * Gb, 900 * Gb), Worker(null, ("ws", null)));
 
         Assert.That(fit, Is.Not.Null);
         Assert.That(fit!.Reuses, Is.True);

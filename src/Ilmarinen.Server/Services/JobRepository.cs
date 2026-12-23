@@ -449,7 +449,8 @@ public class JobRepository
             .Select(j =>
             {
                 var runs = history.GetValueOrDefault((j.RepoUrl, j.ScriptPath)) ?? [];
-                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), DiskEstimate.NeedOnFleet(runs, fleet)));
+                var mirror = MirrorId.Of(j.RepoUrl);
+                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedOnFleet(runs, mirror, fleet)));
             })
             .ToList();
     }

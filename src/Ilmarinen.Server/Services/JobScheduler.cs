@@ -431,13 +431,13 @@ public class JobScheduler
         foreach (var (job, wanted) in queued.Select(q => (q.Row, q.Dispatch)))
         {
             var qualified = disks.Where(w => DispatchPlan.Qualifies(w.Rank, wanted.MinWorkerRank)).Select(w => w.Disk).ToList();
-            if (qualified.Count == 0 || qualified.Any(d => DiskEstimate.Fit(wanted.Workspace, wanted.Need, d) != null))
+            if (qualified.Count == 0 || qualified.Any(d => DiskEstimate.Fit(wanted.Workspace, wanted.Mirror, wanted.Need, d) != null))
             {
                 continue;
             }
 
             // Both numbers from the worker nearest to fitting, on its nearer way in, so the room never seems to cover the need. Every one of them has reported its disk: one that hasn't would have fitted.
-            var nearest = qualified.Select(d => DiskEstimate.Gap(wanted.Workspace, wanted.Need, d)!).MinBy(g => g.ShortBytes)!;
+            var nearest = qualified.Select(d => DiskEstimate.Gap(wanted.Workspace, wanted.Mirror, wanted.Need, d)!).MinBy(g => g.ShortBytes)!;
             if (await jobs.GetAsync(job.Id) is { } info)
             {
                 noRoom.Add(new NoRoomJob { Job = info, NeededBytes = nearest.NeededBytes, MostRoomBytes = Math.Max(0, nearest.RoomBytes) });

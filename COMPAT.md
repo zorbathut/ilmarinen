@@ -16,7 +16,7 @@ An entry names the code and says what it does for older workers:
 
 ## Until v5 (added 2026-12-23)
 
-- A worker before v5 doesn't list its git mirrors (`WorkerAuthenticate.Mirrors`, `JobOutcome.Mirrors`, `WorkspaceUsageReport.MirrorSizes` are null), and doesn't delete one when told to. So `WorkerSession.Mirrors` is nullable, and null means a delete is refused without asking it (`WorkspaceDeletionService.RequestMirrorAsync`). Going with it: that refusal, and the nullability of `WorkerSession.Mirrors`, `WorkerAuthenticate.Mirrors` and `WorkspaceUsageReport.MirrorSizes` (`JobOutcome.Mirrors` stays nullable: a hand-back has none). The single "git mirrors" row of `WorkspaceTable` stays, for workers that aren't connected. Test: `MirrorDeletionTests.AWorkerBeforeV5_ShowsItsMirrorsTotal_AndIsSentNoDelete`.
+- A worker before v5 doesn't list its git mirrors (`WorkerAuthenticate.Mirrors`, `JobOutcome.Mirrors`, `WorkspaceUsageReport.MirrorSizes` are null), and neither deletes one when told to nor to make room. So `WorkerSession.Mirrors` is nullable, and null means its mirrors aren't counted as room (`WorkerRepository.DiskOf`) and a delete is refused without asking it (`WorkspaceDeletionService.RequestMirrorAsync`). Going with it: that refusal, and the nullability of `WorkerSession.Mirrors`, `WorkerAuthenticate.Mirrors` and `WorkspaceUsageReport.MirrorSizes` (`JobOutcome.Mirrors` stays nullable: a hand-back has none). The single "git mirrors" row of `WorkspaceTable` stays, for workers that aren't connected. Test: `MirrorDeletionTests.AWorkerBeforeV5_HasNoMirrorsToCount_AndIsSentNoDelete`.
 
 ## Until v4 (added 2026-12-22)
 

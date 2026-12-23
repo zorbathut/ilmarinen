@@ -15,7 +15,7 @@ public record UnsatisfiableJobsReport
     public required IReadOnlyList<JobInfo> Jobs { get; init; }
 
     /// <summary>
-    /// Queued jobs, not among <see cref="Jobs"/>, that every available worker they qualify for lacks the disk space for, even after deleting all its workspaces. Oldest first; empty when there are none.
+    /// Queued jobs, not among <see cref="Jobs"/>, that every available worker they qualify for lacks the disk space for, even after deleting all its workspaces and other repositories' git mirrors. Oldest first; empty when there are none.
     /// </summary>
     public required IReadOnlyList<NoRoomJob> NoRoomJobs { get; init; }
 

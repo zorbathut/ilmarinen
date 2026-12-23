@@ -1,4 +1,5 @@
 using Ilmarinen.Protocol.Requests;
+using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
 using Ilmarinen.Worker.Services;
 using Ilmarinen.Worker;
@@ -75,6 +76,20 @@ public class WorkerMirrorTests
         Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-daysAgo));
     }
 
+    private static JobAssignment Job(string repoUrl, long needed)
+    {
+        return new JobAssignment { Id = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), RepoUrl = repoUrl, Ref = "master", ScriptPath = "p.csx", MinFreeBytes = 0, DiskNeededBytes = needed };
+    }
+
+    /// <summary>A disk with nothing free, however much is deleted: free space can lag behind deletions.</summary>
+    private sealed class FullDisk : IDiskSpace
+    {
+        public DiskReading? Read(string path)
+        {
+            return new DiskReading(0, 1_000_000_000);
+        }
+    }
+
     [Test]
     public void AMirror_IsLastUsedWhenAJobStopsReadingIt()
     {
@@ -87,6 +102,39 @@ public class WorkerMirrorTests
         var mirror = _manager.DiscoverMirrors().Single();
         Assert.That(mirror.LastUsed, Is.EqualTo(DateTimeOffset.UtcNow).Within(TimeSpan.FromMinutes(1)));
         Assert.That((mirror.Id, mirror.Repository), Is.EqualTo((MirrorId.Of(remote), remote)));
+    }
+
+    [Test]
+    public void MakingRoom_TakesAMirrorOnlyAfterItsWorkspaces_WhateverItsOwnTimeStamp()
+    {
+        var remote = Mirrored("a");
+        Clone(remote, "clone");
+        Directory.CreateDirectory(Path.Combine(_root, "unrelated"));
+        Used(MirrorPath(remote), daysAgo: 30);
+        Used(Path.Combine(_root, "clone"), daysAgo: 5);
+        Used(Path.Combine(_root, "unrelated"), daysAgo: 9);
+
+        var deleted = new RoomMaker(_config, _manager, new FullDisk()).MakeRoom(Job("https://example.com/other", needed: long.MaxValue / 2), NullLogger.Instance);
+
+        Assert.That(deleted.Select(d => (d.Kind, d.Name)), Is.EqualTo(new[] { (RoomKind.Workspace, "unrelated"), (RoomKind.Workspace, "clone"), (RoomKind.Mirror, MirrorId.Of(remote)) }));
+        Assert.That(deleted.Select(d => d.Result.Status), Is.All.EqualTo(DeleteWorkspaceStatus.Success));
+        Assert.That(Directory.Exists(MirrorPath(remote)), Is.False);
+    }
+
+    [Test]
+    public async Task MakingRoom_StopsAtAMirrorBigEnough_AndNeverTakesTheJobsOwn()
+    {
+        var own = Mirrored("own");
+        var old = Mirrored("old");
+        var recent = Mirrored("recent");
+        Used(MirrorPath(own), daysAgo: 30);
+        Used(MirrorPath(old), daysAgo: 20);
+        Used(MirrorPath(recent), daysAgo: 10);
+        await _manager.MeasureUsageAsync(CancellationToken.None);
+
+        var deleted = new RoomMaker(_config, _manager, new FullDisk()).MakeRoom(Job(own, needed: 100_000), NullLogger.Instance);
+
+        Assert.That(deleted.Select(d => d.Name), Is.EqualTo(new[] { MirrorId.Of(old) }));
     }
 
     [Test]

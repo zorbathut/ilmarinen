@@ -8,7 +8,7 @@ public record JobSetup
     /// <summary>From receiving the job to starting its pipeline, or to the end of a run that got no further. The first step's image pull comes after, and is the step's own.</summary>
     public required double TotalSeconds { get; init; }
 
-    /// <summary>Deleting workspaces to make room for the job.</summary>
+    /// <summary>Deleting workspaces and git mirrors to make room for the job.</summary>
     public double? MakeRoomSeconds { get; init; }
 
     /// <summary>Everything from the remote: bringing the mirror up to date, and rebuilding one found damaged, whichever phase found it so.</summary>
