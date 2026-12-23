@@ -64,7 +64,7 @@ public class WorkspaceDeletionService
     }
 
     /// <summary>
-    /// Asks a worker to delete one of the git mirrors it listed and waits for its answer. Any other id, or a worker that isn't connected, is NotFound without asking; a worker that doesn't list its mirrors is an Error. InUse means a job is fetching into the mirror or checking out from it. That ends once its checkout is ready, long before its hold on its workspace, so the delete isn't queued: ask again.
+    /// Asks a worker to delete one of the git mirrors it listed and waits for its answer. Any other id, or a worker that isn't connected, is NotFound without asking; a worker that hasn't listed its mirrors is an Error. InUse means a job is fetching into the mirror or checking out from it. That ends once its checkout is ready, long before its hold on its workspace, so the delete isn't queued: ask again.
     /// </summary>
     public async Task<DeleteWorkspaceResult> RequestMirrorAsync(Guid workerId, string mirrorId)
     {
@@ -74,7 +74,7 @@ public class WorkspaceDeletionService
         }
         if (session.Mirrors is not { } mirrors)
         {
-            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Error, Error = "The worker is too old to delete git mirrors one by one; update it first." };
+            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Error, Error = "The worker hasn't listed its git mirrors: either it is too old to and needs updating, or listing them failed, which its log says." };
         }
         if (!mirrors.Any(m => m.Id == mirrorId))
         {

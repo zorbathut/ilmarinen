@@ -334,8 +334,8 @@ public class WorkerService : BackgroundService
         {
             Signature = signature,
             Workspaces = SafeDiscover("workspaces", _workspaceManager.DiscoverWorkspaces) ?? [],
-            // Never null, which would say this worker is too old to list them
-            Mirrors = SafeDiscover("git mirrors", _workspaceManager.DiscoverMirrors) ?? []
+            // Null if that failed: an empty list would say every job's repository has to be fetched whole
+            Mirrors = SafeDiscover("git mirrors", _workspaceManager.DiscoverMirrors)
         }, call.Token);
         if (answer != SessionAnswer.Ok)
         {
@@ -849,7 +849,9 @@ public class WorkerService : BackgroundService
                 WorkspaceName = runner?.WorkspaceName,
                 WorkspaceFresh = runner?.WorkspaceFresh ?? false,
                 UsedBytes = diskWatch.UsedBytes,
-                StoppedForDisk = diskWatch.StoppedForDisk
+                StoppedForDisk = diskWatch.StoppedForDisk,
+                FetchedBytes = diskWatch.FetchedBytes,
+                StoppedInFetch = diskWatch.StoppedInFetch
             };
             await FinishJobAsync(job, status, DateTime.UtcNow - startTime, diskUse, setup.Read(), freeAtStart);
         }

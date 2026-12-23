@@ -101,7 +101,9 @@ property Ilmarinen.Protocol.DockerOwnerInfo.ContainerId System.String?
 property Ilmarinen.Protocol.DockerOwnerInfo.Pid System.Int32 required
 property Ilmarinen.Protocol.DockerOwnerInfo.PidNamespace System.String required
 property Ilmarinen.Protocol.DockerOwnerInfo.StartTicks System.Int64?
+property Ilmarinen.Protocol.JobDiskUse.FetchedBytes System.Int64?
 property Ilmarinen.Protocol.JobDiskUse.StoppedForDisk System.Boolean
+property Ilmarinen.Protocol.JobDiskUse.StoppedInFetch System.Boolean?
 property Ilmarinen.Protocol.JobDiskUse.UsedBytes System.Int64?
 property Ilmarinen.Protocol.JobDiskUse.WorkspaceFresh System.Boolean
 property Ilmarinen.Protocol.JobDiskUse.WorkspaceKind Ilmarinen.Protocol.WorkspaceKind required

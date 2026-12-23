@@ -82,7 +82,7 @@ public sealed class WorkerWaker
             var queued = queuedJobs
                 .Select(q =>
                 {
-                    var noRoom = disks.Where(d => DiskEstimate.Fit(q.Dispatch.Workspace, q.Dispatch.Mirror, q.Dispatch.Need, d) == null).Select(d => d.WorkerId).ToHashSet();
+                    var noRoom = disks.Where(d => q.Dispatch.FitOn(d) == null).Select(d => d.WorkerId).ToHashSet();
                     return new WakeJob(q.Row.Id, q.Row.MinWorkerRank, new DateTimeOffset(DateTime.SpecifyKind(q.Row.CreatedAt, DateTimeKind.Utc)), noRoom);
                 })
                 .ToList();

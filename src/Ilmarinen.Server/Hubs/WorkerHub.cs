@@ -401,6 +401,11 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
 
         _logger.LogInformation("Job {JobId} resolved to commit {CommitSha}", jobId, commitSha);
         await jobs.SetCommitAsync(jobId, commitSha);
+        // The commit was read from the repository's mirror, so the worker has one by now, and its free space shows it; without it on the list, the server would add the fetch to the next job's need as well
+        if (await jobs.GetRepoUrlAsync(jobId) is { } repoUrl)
+        {
+            scope.ServiceProvider.GetRequiredService<WorkerRepository>().AddMirror(Context.ConnectionId, new MirrorInfo { Id = MirrorId.Of(repoUrl), Repository = MirrorId.RepositoryName(repoUrl), LastUsed = DateTimeOffset.UtcNow });
+        }
         _uiEvents.NotifyJobsChanged();
         return SessionAnswer.Ok;
     }
@@ -592,6 +597,10 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
 
         using var scope = _scopeFactory.CreateScope();
         scope.ServiceProvider.GetRequiredService<WorkerRepository>().SetWorkspaceUsage(session.WorkerId, report);
+        if (report.MirrorSizes is { } mirrorSizes)
+        {
+            await scope.ServiceProvider.GetRequiredService<MirrorSizeRepository>().SaveMeasuredAsync(mirrorSizes);
+        }
         _uiEvents.NotifyWorkersChanged();
         await scope.ServiceProvider.GetRequiredService<JobScheduler>().DispatchAsync();
         return SessionAnswer.Ok;

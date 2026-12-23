@@ -8,6 +8,7 @@ using Ilmarinen.Server.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -306,7 +307,7 @@ public class DiskRoomTests
         var holder = await DirectedWorker.RegisterAsync(_fixture, "holder");
         await holder.ConnectAsync("conn-holder", workspaces: [new WorkspaceInfo { Name = "ws", Path = "/data/workspaces/ws", LastUsed = DateTimeOffset.UtcNow }]);
         await holder.ResumeAsync(holder.Idle());
-        await holder.Hub.ReportWorkspaceUsage(new WorkspaceUsageReport { WorkspaceSizes = new System.Collections.Generic.Dictionary<string, long?> { ["ws"] = 10 * Gb }, MirrorsSizeBytes = 0 });
+        await holder.Hub.ReportWorkspaceUsage(new WorkspaceUsageReport { WorkspaceSizes = new Dictionary<string, long?> { ["ws"] = 10 * Gb }, MirrorsSizeBytes = 0 });
         await holder.Hub.ReportDiskSpace(Free(5));
 
         // Reusing needs 8 + 1 of the 5 free; afresh, 20 + 1 of the 15 deleting it would leave.
@@ -337,6 +338,120 @@ public class DiskRoomTests
 
         var noRoom = (await Scheduler.GetUnsatisfiableJobsAsync()).NoRoomJobs.Single();
         Assert.That((noRoom.NeededBytes, noRoom.MostRoomBytes), Is.EqualTo((8 * Gb, (long?)(4 * Gb))), "one worker's numbers, not one's need and another's room");
+    }
+
+    private string OwnMirror
+    {
+        get { return MirrorId.Of(_repo.Url); }
+    }
+
+    private static WorkspaceUsageReport MirrorOf(string id, long gb)
+    {
+        return NoWorkspaces with { MirrorSizes = new Dictionary<string, MirrorSize?> { [id] = new() { TotalBytes = gb * Gb, FreedBytes = gb * Gb } } };
+    }
+
+    /// <summary>A ready worker that lists these mirrors.</summary>
+    private async Task<DirectedWorker> ListingAsync(string name, long freeGb, params string[] mirrors)
+    {
+        var worker = await DirectedWorker.RegisterAsync(_fixture, name);
+        await worker.ConnectAsync($"conn-{name}", mirrors: mirrors.Select(m => new MirrorInfo { Id = m, LastUsed = DateTimeOffset.UtcNow }).ToList());
+        await worker.ResumeAsync(worker.Idle());
+        await worker.Hub.ReportDiskSpace(Free(freeGb));
+        return worker;
+    }
+
+    [Test]
+    public async Task AWorkerWithoutTheRepositorysMirror_IsToldToMakeRoomForIt_ThoughNoWorkerHasItAnyMore()
+    {
+        await RoomyButPausedAsync();
+        var worker = await ListingAsync("fetcher", freeGb: 100, OwnMirror);
+        await worker.Hub.ReportWorkspaceUsage(MirrorOf(OwnMirror, 30));
+        await worker.Hub.MirrorDeleted(OwnMirror, new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Success });
+
+        await EnqueueAsync("new.csx");
+
+        var assignment = (await worker.SentAsync()).Assignments.Single();
+        Assert.That((assignment.DiskNeededBytes, assignment.DiskNeededToReuseBytes), Is.EqualTo((30 * Gb, 30 * Gb)));
+    }
+
+    private async Task<WorkerDisk> DiskAsync(DirectedWorker worker)
+    {
+        return (await _fixture.Services.GetRequiredService<WorkerRepository>().GetDisksAsync([worker.WorkerId]))[worker.WorkerId];
+    }
+
+    [Test]
+    public async Task AFetchThatRanOutOfDisk_RaisesTheMirrorsSize_AndNeverLowersIt_UntilItIsMeasured()
+    {
+        await RoomyButPausedAsync();
+        var worker = await ListingAsync("raiser", freeGb: 400);
+
+        Assert.That(await NeededAfterAsync(null), Is.Zero, "nothing is known yet");
+        Assert.That(await NeededAfterAsync(Stopped(inFetch: true, fetchedGb: 10)), Is.EqualTo(20 * Gb));
+        Assert.That(await NeededAfterAsync(Stopped(inFetch: true, fetchedGb: 3)), Is.EqualTo(20 * Gb));
+        Assert.That(await NeededAfterAsync(Stopped(inFetch: false, fetchedGb: 50)), Is.EqualTo(20 * Gb), "the script ran out, not the fetch");
+        await worker.Hub.ReportWorkspaceUsage(MirrorOf(OwnMirror, 12));
+        Assert.That(await NeededAfterAsync(null), Is.EqualTo(12 * Gb));
+
+        JobDiskUse Stopped(bool inFetch, long fetchedGb)
+        {
+            return new JobDiskUse { WorkspaceKind = WorkspaceKind.Unknown, UsedBytes = 0, StoppedForDisk = true, FetchedBytes = fetchedGb * Gb, StoppedInFetch = inFetch };
+        }
+
+        // What the next job is said to need, once one has ended this way
+        async Task<long> NeededAfterAsync(JobDiskUse? diskUse)
+        {
+            if (diskUse != null)
+            {
+                await RunOneAsync(diskUse);
+            }
+            return await RunOneAsync(new JobDiskUse { WorkspaceKind = WorkspaceKind.Unknown });
+        }
+
+        async Task<long> RunOneAsync(JobDiskUse ended)
+        {
+            var id = await EnqueueAsync("raise.csx");
+            var assignment = (await worker.SentAsync()).Assignments.Single(a => a.Id == id);
+            await worker.ReportAsync(worker.Running(id, assignment.AssignmentId));
+            Assert.That(await worker.Hub.ReportCommit(id, new string('a', 40)), Is.EqualTo(SessionAnswer.Ok));
+            Assert.That((await DiskAsync(worker)).Mirrors!.Keys, Is.EqualTo(new[] { OwnMirror }), "fetched, by the time there is a commit to report");
+            await worker.ReportAsync(DirectedWorker.Completed(id, assignment.AssignmentId, ended.StoppedForDisk ? JobStatus.Failed : JobStatus.Success) with { DiskUse = ended, Mirrors = [] });
+            await worker.ReportAsync(worker.Idle());
+            return assignment.DiskNeededBytes;
+        }
+    }
+
+    [Test]
+    public async Task AJobWhoseMirrorWasDeleted_MakesRoomToFetchItAgain()
+    {
+        var workerId = await _fixture.StartWorkerAsync();
+        AddScript("a.csx", "ws-a");
+        using var other = new TestGitRepository();
+        other.AddFile("p.csx", """
+            Workspace("ws-other");
+            Step("check").Image("alpine:latest").Run(async ctx => await ctx.Exec("echo", "Hello"));
+            """);
+        other.Commit("Add script");
+        Assert.That((await RunAsync("a.csx")).Status, Is.EqualTo(JobStatus.Success));
+        var otherJob = await _fixture.SubmitJobAsync(new JobSubmission { RepoUrl = other.Url, Ref = "master", ScriptPath = "p.csx" });
+        await _fixture.WaitForJobCompletionAsync(otherJob);
+        await WaitForWorkerAsync(workerId, v => v.Workspaces.Count == 2 && v.Workspaces.All(w => w.Measured), "both workspaces measured");
+        // Its real mirror is tiny; it is remembered as 30 GB
+        var root = _fixture.WorkerWorkspacePath!;
+        Assert.That((await _fixture.HttpClient.DeleteAsync($"/api/workers/{workerId}/mirrors/{OwnMirror}")).IsSuccessStatusCode, Is.True);
+        using (var scope = _fixture.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<MirrorSizeRepository>().RaiseAsync(OwnMirror, 15 * Gb);
+        }
+
+        // 20 GB free until the other workspace goes, which gives 40; the fetch takes 30 of what there is
+        var ownPath = Path.Combine(root, ".mirrors", $"{OwnMirror}.git");
+        _fixture.WorkerDisk.Follow = () => 40 * Gb + (Directory.Exists(Path.Combine(root, "ws-other")) ? -20 * Gb : 0) - (Directory.Exists(ownPath) ? 30 * Gb : 0);
+        // Dispatch knows only of the plenty reported before
+        var job = await RunAsync("a.csx");
+
+        Assert.That(job.Status, Is.EqualTo(JobStatus.Success));
+        Assert.That(Directory.Exists(Path.Combine(root, "ws-other")), Is.False, "deleted to make room for the fetch");
+        Assert.That((job.DiskUse!.FetchedBytes, job.DiskUse.UsedBytes), Is.EqualTo(((long?)(30 * Gb), (long?)0)), "the fetch isn't the script's");
     }
 
     [Test]

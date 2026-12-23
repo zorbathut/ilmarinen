@@ -47,6 +47,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<string>("EncryptedGitToken")
                         .HasColumnType("text");
 
+                    b.Property<long?>("FetchedBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<int>("GitTokenMode")
                         .HasColumnType("integer");
 
@@ -225,6 +228,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<double?>("FetchSeconds")
                         .HasColumnType("double precision");
 
+                    b.Property<long?>("FetchedBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<long?>("FreeBytesAtEnd")
                         .HasColumnType("bigint");
 
@@ -325,6 +331,22 @@ namespace Ilmarinen.Database.Migrations
                     b.HasKey("JobId", "Index");
 
                     b.ToTable("JobSteps");
+                });
+
+            modelBuilder.Entity("Ilmarinen.Database.Entities.MirrorSizeRecord", b =>
+                {
+                    b.Property<string>("MirrorId")
+                        .HasColumnType("text");
+
+                    b.Property<long>("Bytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("MeasuredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("MirrorId");
+
+                    b.ToTable("MirrorSizes");
                 });
 
             modelBuilder.Entity("Ilmarinen.Database.Entities.Notification", b =>

@@ -20,6 +20,7 @@ public class IlmarinenDbContext : DbContext
     public DbSet<JobStep> JobSteps => Set<JobStep>();
     public DbSet<JobRun> JobRuns => Set<JobRun>();
     public DbSet<WorkspaceDeletion> WorkspaceDeletions => Set<WorkspaceDeletion>();
+    public DbSet<MirrorSizeRecord> MirrorSizes => Set<MirrorSizeRecord>();
     public DbSet<Repository> Repositories => Set<Repository>();
     public DbSet<Subscriber> Subscribers => Set<Subscriber>();
     public DbSet<Notification> Notifications => Set<Notification>();
@@ -102,6 +103,11 @@ public class IlmarinenDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(d => d.JobId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<MirrorSizeRecord>(e =>
+        {
+            e.HasKey(m => m.MirrorId);
         });
 
         modelBuilder.Entity<JobLogChunk>(e =>

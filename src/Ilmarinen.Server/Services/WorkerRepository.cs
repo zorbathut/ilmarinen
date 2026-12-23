@@ -215,9 +215,9 @@ public class WorkerRepository
         var held = names.Distinct().ToDictionary(n => n, n => usage?.WorkspaceSizes.GetValueOrDefault(n));
         // By the session's list, like the workspaces: a measurement still names a mirror deleted since, whose space already counts as free
         var mirrorIds = session != null
-            ? session.Mirrors?.Select(m => m.Id) ?? []
-            : usage?.MirrorSizes?.Keys ?? [];
-        var mirrors = mirrorIds.Distinct().ToDictionary(id => id, id => usage?.MirrorSizes?.GetValueOrDefault(id)?.FreedBytes);
+            ? session.Mirrors?.Select(m => m.Id)
+            : usage?.MirrorSizes?.Keys;
+        var mirrors = mirrorIds?.Distinct().ToDictionary(id => id, id => usage?.MirrorSizes?.GetValueOrDefault(id)?.FreedBytes);
         var report = _workerDisk.GetValueOrDefault(workerId);
         return new WorkerDisk(workerId, report, WorkerFloor.Of(report, minFreeSetting, protocolVersion), held, mirrors);
     }
@@ -512,6 +512,16 @@ public class WorkerRepository
         if (session != null)
         {
             ImmutableInterlocked.Update(ref session.Workspaces, list => list.RemoveAll(ws => ws.Name == name));
+        }
+    }
+
+    /// <summary>Lists a mirror the worker has made since it last listed them all; nothing if it is listed, or the worker doesn't list its mirrors.</summary>
+    public void AddMirror(string connectionId, MirrorInfo mirror)
+    {
+        var session = _sessions.ByConnection(connectionId);
+        if (session != null)
+        {
+            ImmutableInterlocked.Update(ref session.Mirrors, list => list == null || list.Any(m => m.Id == mirror.Id) ? list : list.Add(mirror));
         }
     }
 

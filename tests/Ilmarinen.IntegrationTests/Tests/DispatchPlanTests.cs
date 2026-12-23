@@ -28,7 +28,7 @@ public class DispatchPlanTests
 
     private static DispatchJob Job(int? minimum, string? workspace = null, long reuseGb = 0, long freshGb = 0)
     {
-        return new DispatchJob(minimum, workspace, null, new DiskNeed(reuseGb * Gb, freshGb * Gb));
+        return new DispatchJob(minimum, workspace, null, new DiskNeeds(new DiskNeed(reuseGb * Gb, freshGb * Gb), new DiskNeed(reuseGb * Gb, freshGb * Gb)));
     }
 
     /// <summary>A worker's disk of this size with this much free, keeping 1 GB free, holding these workspaces; what isn't free, workspaces or <paramref name="mirrorsGb"/> of mirrors is the host's other use.</summary>
@@ -242,5 +242,45 @@ public class DispatchPlanTests
 
             Assert.That(jobMajor, Is.EqualTo(workerMajor), $"trial {trial}: minimums [{string.Join(", ", minimums)}], ranks [{string.Join(", ", workers.Select(w => w.Rank))}]");
         }
+    }
+
+    private static DispatchWorker WithMirrors(long freeGb, params string[]? mirrors)
+    {
+        var worker = Disk(1, freeGb);
+        return worker with { Disk = worker.Disk with { Mirrors = mirrors?.ToDictionary(m => m, _ => (long?)Gb) } };
+    }
+
+    private static readonly DispatchJob Fetches20 = new(null, null, "own", new DiskNeeds(new DiskNeed(5 * Gb, 5 * Gb), new DiskNeed(25 * Gb, 25 * Gb)));
+
+    [Test]
+    public void AWorkerWithoutTheJobsMirror_NeedsRoomToFetchIt_OneThatDoesntSayDoesnt()
+    {
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(10)]), Is.Null);
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(30)])!.Fit.NeededBytes, Is.EqualTo(25 * Gb));
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(10, "own")])!.Fit.NeededBytes, Is.EqualTo(5 * Gb));
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(10, null)])!.Fit.NeededBytes, Is.EqualTo(5 * Gb), "a worker before v5");
+    }
+
+    [Test]
+    public void OfTwoWorkersWithRoom_TheOneHoldingTheMirrorTakesTheJob()
+    {
+        // The other would be the tighter fit, needing the fetch besides
+        var holder = WithMirrors(100, "own");
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(100), holder])!.Worker, Is.EqualTo(holder));
+        Assert.That(DispatchPlan.Pick(Fetches20, [holder, WithMirrors(100)])!.Worker, Is.EqualTo(holder));
+
+        var silent = WithMirrors(100, null);
+        Assert.That(DispatchPlan.Pick(Fetches20, [WithMirrors(100), silent])!.Worker, Is.EqualTo(silent), "one that doesn't say is taken to have it here too");
+    }
+
+    [Test]
+    public void HoldingTheMirror_DoesntOutrankRoomWithoutDeletingAnything_ButDoesAmongWorkersThatMustDelete()
+    {
+        var holder = WithMirrors(3, "own", "old-a", "old-b", "old-c", "old-d");
+        Assert.That(DispatchPlan.Pick(Fetches20, [holder, WithMirrors(100)])!.Worker, Is.Not.EqualTo(holder), "it would delete to save a fetch another has room for");
+
+        // Short by 1 GB, where the holder is by 3
+        var fetcher = WithMirrors(25, "old-a", "old-b");
+        Assert.That(DispatchPlan.Pick(Fetches20, [fetcher, holder])!.Worker, Is.EqualTo(holder));
     }
 }

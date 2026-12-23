@@ -96,6 +96,10 @@
                     <span class="detail-label">Disk Used</span>
                     <span class="detail-value" style="@(disk.StoppedForDisk ? "color: var(--warning, orange);" : "")">
                         @(disk.UsedBytes is { } used ? DisplayFormat.Size(used) : "unmeasured")
+                        @if (disk.FetchedBytes is > 0 and var fetched)
+                        {
+                            <span> · and @DisplayFormat.Size(fetched) fetching the repository</span>
+                        }
                         @if (disk.StoppedForDisk)
                         {
                             <span> · stopped: free space fell below the worker's floor</span>

@@ -17,12 +17,12 @@ public class DiskEstimateTests
 
     private static DiskRun Named(string name, long usedGb = 0, bool fresh = false, bool stopped = false, bool succeeded = true)
     {
-        return new DiskRun(WorkspaceKind.Named, name, fresh, usedGb * Gb, stopped, succeeded && !stopped);
+        return new DiskRun(WorkspaceKind.Named, name, fresh, usedGb * Gb, stopped, false, succeeded && !stopped);
     }
 
     private static DiskRun EphemeralRun(long usedGb)
     {
-        return new DiskRun(WorkspaceKind.Ephemeral, null, false, usedGb * Gb, false, true);
+        return new DiskRun(WorkspaceKind.Ephemeral, null, false, usedGb * Gb, false, false, true);
     }
 
     private static readonly DiskRun Ephemeral = EphemeralRun(0);
@@ -44,7 +44,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_IsTheMostAnyRecentRunTook_NotATypicalOne()
     {
-        var need = DiskEstimate.Need([Named("ws", 2), Named("ws", 30), Named("ws", 3)], 0, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 2), Named("ws", 30), Named("ws", 3)], 0, 0, NoCap);
 
         Assert.That(need.ReuseBytes, Is.EqualTo(30 * Gb));
     }
@@ -52,7 +52,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_ARunStoppedForDisk_CountsDouble()
     {
-        var need = DiskEstimate.Need([Named("ws", 20, stopped: true), Named("ws", 30)], 0, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 20, stopped: true), Named("ws", 30)], 0, 0, NoCap);
 
         Assert.That(need.ReuseBytes, Is.EqualTo(40 * Gb));
     }
@@ -60,16 +60,16 @@ public class DiskEstimateTests
     [Test]
     public void Need_Afresh_PrefersAFreshRunThatWentTheDistance_ToOneThatFailedEarly()
     {
-        var need = DiskEstimate.Need([Named("ws", 5), Named("ws", 1, fresh: true, succeeded: false), Named("ws", 20, fresh: true)], knownWorkspaceBytes: 50 * Gb, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 5), Named("ws", 1, fresh: true, succeeded: false), Named("ws", 20, fresh: true)], knownWorkspaceBytes: 50 * Gb, 0, NoCap);
 
         Assert.That(need.FreshBytes, Is.EqualTo(20 * Gb));
-        Assert.That(DiskEstimate.Need([Named("ws", 5), Named("ws", 1, fresh: true, succeeded: false)], 50 * Gb, NoCap).FreshBytes, Is.EqualTo(1 * Gb), "too little, if so, gets stopped for disk and counts double next time");
+        Assert.That(DiskEstimate.Need([Named("ws", 5), Named("ws", 1, fresh: true, succeeded: false)], 50 * Gb, 0, NoCap).FreshBytes, Is.EqualTo(1 * Gb), "too little, if so, gets stopped for disk and counts double next time");
     }
 
     [Test]
     public void Need_Afresh_WithNoFreshRunAtAll_IsReuseAndTheWorkspace()
     {
-        var need = DiskEstimate.Need([Named("ws", 5), Named("ws", 3)], knownWorkspaceBytes: 50 * Gb, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 5), Named("ws", 3)], knownWorkspaceBytes: 50 * Gb, 0, NoCap);
 
         Assert.That(need, Is.EqualTo(new DiskNeed(5 * Gb, 55 * Gb)));
     }
@@ -77,7 +77,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_ARunStoppedBeforeUsingAnything_DoesntCountAsGoingTheDistance()
     {
-        var need = DiskEstimate.Need([Named("ws", 0, fresh: true, stopped: true), Named("ws", 20, fresh: true, succeeded: false)], 0, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 0, fresh: true, stopped: true), Named("ws", 20, fresh: true, succeeded: false)], 0, 0, NoCap);
 
         Assert.That(need.FreshBytes, Is.EqualTo(20 * Gb));
     }
@@ -86,7 +86,7 @@ public class DiskEstimateTests
     public void Need_Afresh_IsWhatAFreshRunThatWentTheDistanceTook_EvenBelowTheWorkspacesGrownSize()
     {
         // A persistent workspace gathers build output run after run; making it afresh doesn't make all that again.
-        var need = DiskEstimate.Need([Named("ws", 2), Named("ws", 20, fresh: true)], knownWorkspaceBytes: 53 * Gb, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 2), Named("ws", 20, fresh: true)], knownWorkspaceBytes: 53 * Gb, 0, NoCap);
 
         Assert.That(need, Is.EqualTo(new DiskNeed(2 * Gb, 20 * Gb)));
     }
@@ -94,7 +94,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_OnlyFreshRuns_ServeForReuseToo()
     {
-        var need = DiskEstimate.Need([Named("ws", 12, fresh: true)], 0, NoCap);
+        var need = DiskEstimate.Need([Named("ws", 12, fresh: true)], 0, 0, NoCap);
 
         Assert.That(need, Is.EqualTo(new DiskNeed(12 * Gb, 12 * Gb)));
     }
@@ -102,7 +102,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_OnlyRunsInThePredictedWorkspace_Count()
     {
-        var need = DiskEstimate.Need([Named("new", 3), Named("old", 90), EphemeralRun(80)], 0, NoCap);
+        var need = DiskEstimate.Need([Named("new", 3), Named("old", 90), EphemeralRun(80)], 0, 0, NoCap);
 
         Assert.That(need.ReuseBytes, Is.EqualTo(3 * Gb));
     }
@@ -110,7 +110,7 @@ public class DiskEstimateTests
     [Test]
     public void Need_Ephemeral_IsTheMostAnEphemeralRunTook()
     {
-        var need = DiskEstimate.Need([EphemeralRun(4), EphemeralRun(9), Named("old", 90)], 0, NoCap);
+        var need = DiskEstimate.Need([EphemeralRun(4), EphemeralRun(9), Named("old", 90)], 0, 0, NoCap);
 
         Assert.That(need.FreshBytes, Is.EqualTo(9 * Gb));
     }
@@ -118,28 +118,28 @@ public class DiskEstimateTests
     [Test]
     public void Need_NoHistory_IsNothing()
     {
-        Assert.That(DiskEstimate.Need([], 0, NoCap), Is.EqualTo(DiskNeed.None));
-        Assert.That(DiskEstimate.Need([new DiskRun(WorkspaceKind.Named, "ws", false, null, false, true)], 0, NoCap), Is.EqualTo(DiskNeed.None), "unmeasured");
+        Assert.That(DiskEstimate.Need([], 0, 0, NoCap), Is.EqualTo(DiskNeed.None));
+        Assert.That(DiskEstimate.Need([new DiskRun(WorkspaceKind.Named, "ws", false, null, false, false, true)], 0, 0, NoCap), Is.EqualTo(DiskNeed.None), "unmeasured");
     }
 
     [Test]
     public void Need_IsCappedAtTheMostAnyWorkerCouldGive_SoAnOutlierCantBlockAScriptForGood()
     {
-        var need = DiskEstimate.Need([Named("ws", 900), Named("ws", 10)], 0, capBytes: 100 * Gb);
+        var need = DiskEstimate.Need([Named("ws", 900), Named("ws", 10)], 0, 0, capBytes: 100 * Gb);
 
         Assert.That(need.ReuseBytes, Is.EqualTo(100 * Gb));
     }
 
     [Test]
-    public void NeedOnFleet_CapsAtTheMostRoomAnyWorkerCouldMake_AndKnowsTheWorkspacesSize()
+    public void NeedsOnFleet_CapsAtTheMostRoomAnyWorkerCouldMake_AndKnowsTheWorkspacesSize()
     {
         IReadOnlyCollection<WorkerDisk> fleet = [Worker(20, ("ws", 40)), Worker(100), Worker(null, ("ws", 70))];
 
-        var need = DiskEstimate.NeedOnFleet([Named("ws", 900), Named("ws", 10)], null, fleet);
+        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900), Named("ws", 10)], null, 0, fleet).WithMirror;
 
         Assert.That(need.ReuseBytes, Is.EqualTo(95 * Gb), "100 free less the 5 kept free");
         Assert.That(need.FreshBytes, Is.EqualTo(95 * Gb));
-        Assert.That(DiskEstimate.NeedOnFleet([Named("ws", 3)], null, fleet).FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
+        Assert.That(DiskEstimate.NeedsOnFleet([Named("ws", 3)], null, 0, fleet).WithMirror.FreshBytes, Is.EqualTo(73 * Gb), "the largest copy of the workspace anywhere, on top");
     }
 
     [Test]
@@ -153,19 +153,46 @@ public class DiskEstimateTests
         Assert.That(DiskEstimate.Fit(null, "elsewhere", new DiskNeed(0, 70 * Gb), worker), Is.Not.Null, "to another repository's job, both are room");
 
         // Capped by what this very job could be given, or it would never run
-        var need = DiskEstimate.NeedOnFleet([EphemeralRun(900)], "own", [worker]);
+        var need = DiskEstimate.NeedsOnFleet([EphemeralRun(900)], "own", 0, [worker]).WithMirror;
         Assert.That(need.FreshBytes, Is.EqualTo(30 * Gb));
         Assert.That(DiskEstimate.Fit(null, "own", need, worker), Is.Not.Null);
     }
 
     [Test]
-    public void NeedOnFleet_ACappedNeed_StillFitsSomewhere()
+    public void AWholeFetch_ComesOnTop_ButNotOfARunThatMayHaveIncludedOne()
+    {
+        var recent = DiskEstimate.Need([Named("ws", 3), Named("ws", 10, fresh: true)], 0, 20 * Gb, NoCap);
+        Assert.That(recent, Is.EqualTo(new DiskNeed(23 * Gb, 30 * Gb)));
+
+        var older = DiskEstimate.Need([Named("ws", 3) with { MayIncludeFetch = true }, Named("ws", 25, fresh: true) with { MayIncludeFetch = true }], 0, 20 * Gb, NoCap);
+        Assert.That(older, Is.EqualTo(new DiskNeed(20 * Gb, 25 * Gb)), "at least the fetch, and the older figure as it stands");
+
+        Assert.That(DiskEstimate.Need([], 0, 20 * Gb, NoCap), Is.EqualTo(new DiskNeed(20 * Gb, 20 * Gb)), "a script that has never run still fetches");
+    }
+
+    [TestCase(900, 20)]
+    [TestCase(20, 900)]
+    [TestCase(80, 80)]
+    public void ACappedNeedWithAFetch_FitsTheRoomiestWorker_AndNotASmallerOne(long scriptGb, long mirrorGb)
+    {
+        var none = new Dictionary<string, long?>();
+        var roomy = Worker(100) with { Mirrors = none };
+        var small = Worker(60) with { Mirrors = none };
+
+        var job = new DispatchJob(null, null, "own", DiskEstimate.NeedsOnFleet([EphemeralRun(scriptGb)], "own", mirrorGb * Gb, [roomy, small]));
+
+        Assert.That(job.FitOn(roomy), Is.Not.Null);
+        Assert.That(job.FitOn(small), Is.Null);
+    }
+
+    [Test]
+    public void NeedsOnFleet_ACappedNeed_StillFitsSomewhere()
     {
         var holder = Worker(20, ("ws", 40), ("other", 30));
         var roomy = Worker(60);
         IReadOnlyCollection<WorkerDisk> fleet = [holder, roomy];
 
-        var need = DiskEstimate.NeedOnFleet([Named("ws", 900, stopped: true)], null, fleet);
+        var need = DiskEstimate.NeedsOnFleet([Named("ws", 900, stopped: true)], null, 0, fleet).WithMirror;
 
         Assert.That(fleet.Any(w => DiskEstimate.Fit("ws", null, need, w) != null), Is.True);
     }

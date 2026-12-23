@@ -18,13 +18,15 @@ public class JobRepository
     private readonly ArtifactRepository _artifacts;
     private readonly CredentialEncryptionService _encryption;
     private readonly PriorityRepository _priorities;
+    private readonly MirrorSizeRepository _mirrorSizes;
 
-    public JobRepository(IlmarinenDbContext db, ArtifactRepository artifacts, CredentialEncryptionService encryption, PriorityRepository priorities)
+    public JobRepository(IlmarinenDbContext db, ArtifactRepository artifacts, CredentialEncryptionService encryption, PriorityRepository priorities, MirrorSizeRepository mirrorSizes)
     {
         _db = db;
         _artifacts = artifacts;
         _encryption = encryption;
         _priorities = priorities;
+        _mirrorSizes = mirrorSizes;
     }
 
     public async Task<JobInfo> CreateAsync(JobSubmission submission)
@@ -357,7 +359,8 @@ public class JobRepository
                 .SetProperty(j => j.WorkspaceName, (string?)null)
                 .SetProperty(j => j.WorkspaceFresh, (bool?)null)
                 .SetProperty(j => j.DiskUsedBytes, (long?)null)
-                .SetProperty(j => j.StoppedForDisk, (bool?)null));
+                .SetProperty(j => j.StoppedForDisk, (bool?)null)
+                .SetProperty(j => j.FetchedBytes, (long?)null));
         if (rows == 0)
         {
             return null;
@@ -396,7 +399,8 @@ public class JobRepository
                 .SetProperty(j => j.WorkspaceName, diskUse != null ? diskUse.WorkspaceName : null)
                 .SetProperty(j => j.WorkspaceFresh, diskUse != null ? diskUse.WorkspaceFresh : null)
                 .SetProperty(j => j.DiskUsedBytes, diskUse != null ? diskUse.UsedBytes : null)
-                .SetProperty(j => j.StoppedForDisk, diskUse != null ? diskUse.StoppedForDisk : null));
+                .SetProperty(j => j.StoppedForDisk, diskUse != null ? diskUse.StoppedForDisk : null)
+                .SetProperty(j => j.FetchedBytes, diskUse != null ? diskUse.FetchedBytes : null));
 
         // A job stopped for disk failed for want of space, which a host re-check wouldn't find wrong.
         if (rows > 0 && status == JobStatus.Failed && diskUse?.StoppedForDisk != true)
@@ -445,14 +449,20 @@ public class JobRepository
     {
         var queued = await GetQueuedJobsAsync(asIfQueued);
         var history = await GetDiskHistoryAsync(queued.Select(j => (j.RepoUrl, j.ScriptPath)));
+        var mirrorSizes = await _mirrorSizes.GetAsync(queued.Select(j => MirrorId.Of(j.RepoUrl)));
         return queued
             .Select(j =>
             {
                 var runs = history.GetValueOrDefault((j.RepoUrl, j.ScriptPath)) ?? [];
                 var mirror = MirrorId.Of(j.RepoUrl);
-                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedOnFleet(runs, mirror, fleet)));
+                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedsOnFleet(runs, mirror, mirrorSizes.GetValueOrDefault(mirror), fleet)));
             })
             .ToList();
+    }
+
+    public async Task<string?> GetRepoUrlAsync(Guid id)
+    {
+        return await _db.Jobs.Where(j => j.Id == id).Select(j => j.RepoUrl).FirstOrDefaultAsync();
     }
 
     /// <summary>How many of a script's latest runs disk estimates look at.</summary>
@@ -489,7 +499,7 @@ public class JobRepository
             .ToDictionary(
                 g => g.Key,
                 g => (IReadOnlyList<DiskRun>)g.OrderByDescending(r => r.CompletedAt)
-                    .Select(r => new DiskRun(r.Kind, r.WorkspaceName, r.WorkspaceFresh ?? false, r.DiskUsedBytes, r.StoppedForDisk ?? false, r.Status == JobStatus.Success))
+                    .Select(r => new DiskRun(r.Kind, r.WorkspaceName, r.WorkspaceFresh ?? false, r.DiskUsedBytes, r.StoppedForDisk ?? false, r.FetchedBytes == null, r.Status == JobStatus.Success))
                     .ToList());
 
         // Per script, the latest few of these, as a lateral join.
@@ -502,12 +512,12 @@ public class JobRepository
                     .Where(j => j.RepoUrl == k.RepoUrl && j.ScriptPath == k.ScriptPath)
                     .OrderByDescending(j => j.CompletedAt)
                     .Take(DiskHistorySize))
-                .Select(j => new DiskHistoryRow(j.Id, j.RepoUrl, j.ScriptPath, j.CompletedAt, j.WorkspaceKind!.Value, j.WorkspaceName, j.WorkspaceFresh, j.DiskUsedBytes, j.StoppedForDisk, j.Status))
+                .Select(j => new DiskHistoryRow(j.Id, j.RepoUrl, j.ScriptPath, j.CompletedAt, j.WorkspaceKind!.Value, j.WorkspaceName, j.WorkspaceFresh, j.DiskUsedBytes, j.StoppedForDisk, j.FetchedBytes, j.Status))
                 .ToListAsync();
         }
     }
 
-    private sealed record DiskHistoryRow(Guid Id, string RepoUrl, string ScriptPath, DateTime? CompletedAt, WorkspaceKind Kind, string? WorkspaceName, bool? WorkspaceFresh, long? DiskUsedBytes, bool? StoppedForDisk, JobStatus Status);
+    private sealed record DiskHistoryRow(Guid Id, string RepoUrl, string ScriptPath, DateTime? CompletedAt, WorkspaceKind Kind, string? WorkspaceName, bool? WorkspaceFresh, long? DiskUsedBytes, bool? StoppedForDisk, long? FetchedBytes, JobStatus Status);
 
     /// <summary>Every job Running, oldest first, with the name of the worker running it.</summary>
     public async Task<IReadOnlyList<DrainRunningJob>> GetRunningWithWorkersAsync()
@@ -922,7 +932,7 @@ public class JobRepository
             CanRetry = canRetry,
             RetryBlockedReason = retryBlockedReason,
             DiskUse = job.WorkspaceKind is { } kind
-                ? new JobDiskUse { WorkspaceKind = kind, WorkspaceName = job.WorkspaceName, WorkspaceFresh = job.WorkspaceFresh ?? false, UsedBytes = job.DiskUsedBytes, StoppedForDisk = job.StoppedForDisk ?? false }
+                ? new JobDiskUse { WorkspaceKind = kind, WorkspaceName = job.WorkspaceName, WorkspaceFresh = job.WorkspaceFresh ?? false, UsedBytes = job.DiskUsedBytes, StoppedForDisk = job.StoppedForDisk ?? false, FetchedBytes = job.FetchedBytes }
                 : null
         };
     }

@@ -41,7 +41,7 @@ public class JobRunner
     public bool WorkspaceFresh { get; private set; }
 
     /// <param name="setup">Times the run's setup, which this finishes when the pipeline starts.</param>
-    /// <param name="diskWatch">Watches the disk for the run, and says how much it may still take.</param>
+    /// <param name="diskWatch">Watches the disk for the run; told here which part of it is fetching.</param>
     /// <param name="takeWorkspace">Takes the persistent workspace the job is about to use: marks it active, so deletes refuse it, and reports it. Called before the job touches it; <see cref="WorkspaceManager.ReleaseActiveWorkspace"/> lets it go when the job ends.</param>
     public JobRunner(
         WorkerConfig config,
@@ -162,6 +162,7 @@ public class JobRunner
         string mirrorPath;
         using (_setup.Enter(SetupPhase.Fetch))
         {
+            using var fetch = _diskWatch.EnterFetch();
             mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, RoomForMirror(), _logger, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -263,6 +264,7 @@ public class JobRunner
             _mirrorRebuilt = true;
             using (_setup.Enter(SetupPhase.Fetch))
             {
+                using var fetch = _diskWatch.EnterFetch();
                 GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, RoomForMirror(), cancellationToken);
             }
             return await read();

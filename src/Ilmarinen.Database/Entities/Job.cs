@@ -40,4 +40,7 @@ public class Job
     public bool? WorkspaceFresh { get; set; }
     public long? DiskUsedBytes { get; set; }
     public bool? StoppedForDisk { get; set; }
+
+    // What fetching the repository took, apart from DiskUsedBytes. Null for a run by a worker before protocol v5, whose DiskUsedBytes includes it.
+    public long? FetchedBytes { get; set; }
 }

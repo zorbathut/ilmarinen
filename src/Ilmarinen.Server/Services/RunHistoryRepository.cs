@@ -20,12 +20,12 @@ public class RunHistoryRepository
         _db = db;
     }
 
-    /// <summary>Stores a run its worker reported over, unless it is stored already or its job isn't: an outcome for a job the server doesn't have is acknowledged and dropped, or the worker would send it for ever.</summary>
-    public async Task SaveRunAsync(Guid workerId, JobOutcome outcome, JobStatus status, bool punted)
+    /// <summary>Stores a run its worker reported over, unless it is stored already or its job isn't: an outcome for a job the server doesn't have is acknowledged and dropped, or the worker would send it for ever. Returns whether it stored it.</summary>
+    public async Task<bool> SaveRunAsync(Guid workerId, JobOutcome outcome, JobStatus status, bool punted)
     {
         if (await _db.JobRuns.AnyAsync(r => r.AssignmentId == outcome.AssignmentId) || !await _db.Jobs.AnyAsync(j => j.Id == outcome.JobId))
         {
-            return;
+            return false;
         }
 
         _db.JobRuns.Add(new JobRun
@@ -42,6 +42,7 @@ public class RunHistoryRepository
             WorkspaceFresh = outcome.DiskUse?.WorkspaceFresh,
             DiskUsedBytes = outcome.DiskUse?.UsedBytes,
             StoppedForDisk = outcome.DiskUse?.StoppedForDisk,
+            FetchedBytes = outcome.DiskUse?.FetchedBytes,
             FreeBytesAtStart = outcome.FreeBytesAtStart,
             FreeBytesAtEnd = outcome.FreeBytesAtEnd,
             SetupSeconds = outcome.Setup?.TotalSeconds,
@@ -51,6 +52,7 @@ public class RunHistoryRepository
             CheckoutSeconds = outcome.Setup?.CheckoutSeconds
         });
         await _db.SaveChangesAsync();
+        return true;
     }
 
     /// <summary>The runs that ended at or after <paramref name="since"/>, newest first.</summary>

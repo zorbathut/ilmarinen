@@ -97,7 +97,7 @@ public static class QueueForecast
         {
             var now = active.Min(w => freeAt[w.WorkerId]);
             var freeNow = active.Where(w => freeAt[w.WorkerId] == now).ToList();
-            var matched = DispatchPlan.Match(queue, j => new DispatchJob(j.MinWorkerRank, null, null, DiskNeed.None), freeNow);
+            var matched = DispatchPlan.Match(queue, j => new DispatchJob(j.MinWorkerRank, null, null, new DiskNeeds(DiskNeed.None, DiskNeed.None)), freeNow);
             foreach (var (job, worker) in matched)
             {
                 queue.Remove(job);

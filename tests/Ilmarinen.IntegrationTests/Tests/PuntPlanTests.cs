@@ -22,7 +22,7 @@ public class PuntPlanTests
 
     private static DispatchJob Describe(Job job)
     {
-        return new DispatchJob(job.MinWorkerRank, null, null, new DiskNeed(job.NeedBytes, job.NeedBytes));
+        return new DispatchJob(job.MinWorkerRank, null, null, new DiskNeeds(new DiskNeed(job.NeedBytes, job.NeedBytes), new DiskNeed(job.NeedBytes, job.NeedBytes)));
     }
 
     private static DispatchWorker Worker(Guid id, int rank = 0, long? freeBytes = null)

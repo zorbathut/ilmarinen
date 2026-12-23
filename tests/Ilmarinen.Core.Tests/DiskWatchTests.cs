@@ -113,4 +113,55 @@ public class DiskWatchTests
 
         Assert.That(watch.StoppedForDisk, Is.True);
     }
+
+    [Test]
+    public async Task Fetches_AreCountedApartFromTheRest_WhereverTheyFall()
+    {
+        var disk = new Disk();
+        await using var watch = Watch(disk);
+        using (watch.EnterFetch())
+        {
+            // 25 at its largest, 20 once done
+            disk.Free = 75 * Gb;
+            watch.Observe(disk.Read(""));
+            disk.Free = 80 * Gb;
+        }
+        Assert.That((watch.FetchedBytes, watch.UsedBytes), Is.EqualTo(((long?)(25 * Gb), (long?)0)));
+
+        // The script goes 10 deep and comes back to 4, a damaged mirror is fetched again, and it goes 6 further than it stood
+        disk.Free = 70 * Gb;
+        watch.Observe(disk.Read(""));
+        disk.Free = 76 * Gb;
+        using (watch.EnterFetch())
+        {
+            disk.Free = 56 * Gb;
+        }
+        Assert.That((watch.FetchedBytes, watch.UsedBytes), Is.EqualTo(((long?)(45 * Gb), (long?)(10 * Gb))));
+        disk.Free = 44 * Gb;
+        watch.Observe(disk.Read(""));
+        Assert.That(watch.UsedBytes, Is.EqualTo(16 * Gb));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task BelowTheFloor_SaysWhetherItWasFetching(bool fetching)
+    {
+        var disk = new Disk();
+        await using var watch = Watch(disk);
+        var fetch = watch.EnterFetch();
+        if (!fetching)
+        {
+            fetch.Dispose();
+        }
+
+        disk.Free = 4 * Gb;
+        watch.Observe(disk.Read(""));
+        if (fetching)
+        {
+            fetch.Dispose();
+        }
+
+        Assert.That((watch.StoppedForDisk, watch.StoppedInFetch), Is.EqualTo((true, fetching)));
+        Assert.That((watch.FetchedBytes, watch.UsedBytes), Is.EqualTo(fetching ? ((long?)(96 * Gb), (long?)0) : ((long?)0, (long?)(96 * Gb))));
+    }
 }

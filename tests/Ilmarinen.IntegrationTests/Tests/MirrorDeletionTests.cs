@@ -63,7 +63,7 @@ public class MirrorDeletionTests
         return worker;
     }
 
-    private async Task<IReadOnlyDictionary<string, long?>> CountedAsync(DirectedWorker worker)
+    private async Task<IReadOnlyDictionary<string, long?>?> CountedAsync(DirectedWorker worker)
     {
         return (await Workers.GetDisksAsync([worker.WorkerId]))[worker.WorkerId].Mirrors;
     }
@@ -137,7 +137,7 @@ public class MirrorDeletionTests
         var worker = await DirectedWorker.ReadyAsync(_fixture, "mirror-old", "conn-mirror-old", protocolVersion: 4);
         await worker.Hub.ReportWorkspaceUsage(new WorkspaceUsageReport { WorkspaceSizes = new Dictionary<string, long?>(), MirrorsSizeBytes = 40 * Gb });
 
-        Assert.That(await CountedAsync(worker), Is.Empty);
+        Assert.That(await CountedAsync(worker), Is.Null);
         Assert.That((await DeleteAsync(worker.WorkerId, Mirror)).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
         Assert.That((await worker.SentAsync()).Messages, Has.None.StartsWith("DeleteMirror"));
         var view = (await Workers.GetByIdAsync(worker.WorkerId))!;

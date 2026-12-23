@@ -6,17 +6,20 @@ using System;
 
 namespace Ilmarinen.Server.Services;
 
-/// <summary>One finished run of a script, as far as disk goes: what it worked in, how far it took free space down (<see cref="JobDiskUse"/>), and whether it succeeded.</summary>
-public sealed record DiskRun(WorkspaceKind Kind, string? WorkspaceName, bool Fresh, long? UsedBytes, bool StoppedForDisk, bool Succeeded);
+/// <summary>One finished run of a script, as far as disk goes: what it worked in, how far it took free space down (<see cref="JobDiskUse"/>), whether that may include fetching its repository, and whether it succeeded.</summary>
+public sealed record DiskRun(WorkspaceKind Kind, string? WorkspaceName, bool Fresh, long? UsedBytes, bool StoppedForDisk, bool MayIncludeFetch, bool Succeeded);
 
-/// <summary>The disk a script's next run is expected to take, beyond the floor its worker keeps: on a worker that already holds its workspace and reuses it, and on one that makes it afresh. Zero for a script with no measured history.</summary>
+/// <summary>The disk a script's next run is expected to take, beyond the floor its worker keeps: on a worker that already holds its workspace and reuses it, and on one that makes it afresh. With no measured history, only what fetching its repository takes, if it has to.</summary>
 public sealed record DiskNeed(long ReuseBytes, long FreshBytes)
 {
     public static readonly DiskNeed None = new(0, 0);
 }
 
-/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps (<see cref="WorkerFloor.Of"/>), and the persistent workspaces (by name) and git mirrors (by <see cref="MirrorId"/>) it holds with the space deleting each would free (null where unmeasured). A worker that can't delete mirrors to make room has none here. Kept while the worker is away, so possibly stale then.</summary>
-public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces, IReadOnlyDictionary<string, long?> Mirrors)
+/// <summary>The disk a script's next run is expected to take on a worker that has a git mirror of its repository, and on one that has to fetch it whole.</summary>
+public sealed record DiskNeeds(DiskNeed WithMirror, DiskNeed WithoutMirror);
+
+/// <summary>What the server last heard of one worker's disk: free space (null before any report), the floor it keeps (<see cref="WorkerFloor.Of"/>), and the persistent workspaces (by name) and git mirrors (by <see cref="MirrorId"/>) it holds with the space deleting each would free (null where unmeasured). <see cref="Mirrors"/> is null for a worker that doesn't say which it has (one before protocol v5, or whose listing failed): none can be counted on as room, and none is known to be missing. Kept while the worker is away, so possibly stale then.</summary>
+public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFreeBytes, IReadOnlyDictionary<string, long?> Workspaces, IReadOnlyDictionary<string, long?>? Mirrors)
 {
     /// <summary>The most free space the worker could have for a job of the repository <paramref name="ownMirror"/> is of, beyond its floor, were every workspace and every other mirror it holds deleted.</summary>
     public long? BestRoomBytes(string? ownMirror)
@@ -27,7 +30,7 @@ public sealed record WorkerDisk(Guid WorkerId, DiskSpaceReport? Disk, long MinFr
     /// <summary>What deleting the mirrors a job may delete would free: all but its own (<paramref name="ownMirror"/>), which it needs. Unmeasured ones can't be counted on.</summary>
     public long MirrorBytes(string? ownMirror)
     {
-        return Mirrors.Where(m => m.Key != ownMirror).Sum(m => m.Value ?? 0);
+        return Mirrors?.Where(m => m.Key != ownMirror).Sum(m => m.Value ?? 0) ?? 0;
     }
 }
 
@@ -64,9 +67,11 @@ public static class DiskEstimate
     ///
     /// Making the workspace afresh is judged by fresh runs, which <paramref name="newestFirst"/> carries more of than the latest few (<see cref="JobRepository.GetDiskHistoryAsync"/>): a workspace's only fresh run is often its first. Those that went the distance (succeeded, or were stopped for disk having used something) are taken over one that failed early, which took little and says little; with no fresh run at all, a fresh start is taken to cost what reusing does plus the workspace itself (<paramref name="knownWorkspaceBytes"/>, its largest size on any worker). A workspace that has grown past what a fresh run makes is what lets a fresh start fit where reusing doesn't. A fresh need that turns out too small corrects itself: the run is stopped for disk, and counts double next time.
     ///
+    /// On a worker without the repository's mirror, <paramref name="fetchBytes"/> comes on top, the size of a whole fetch. Not of a run whose figure may include one already (<see cref="DiskRun.MayIncludeFetch"/>), which would count it twice; but then the need is at least the fetch.
+    ///
     /// Both are capped at <paramref name="capBytes"/>, the most room any worker could make: a need inflated past every worker by someone filling a disk mid-run would otherwise never run again, and never correct itself. Capped, it runs on the roomiest worker, and the history moves on.
     /// </summary>
-    public static DiskNeed Need(IReadOnlyList<DiskRun> newestFirst, long knownWorkspaceBytes, long capBytes)
+    public static DiskNeed Need(IReadOnlyList<DiskRun> newestFirst, long knownWorkspaceBytes, long fetchBytes, long capBytes)
     {
         var workspace = PredictedWorkspace(newestFirst);
         var same = newestFirst
@@ -74,9 +79,10 @@ public static class DiskEstimate
             .Where(r => workspace == null ? r.Kind == WorkspaceKind.Ephemeral : r.Kind == WorkspaceKind.Named && r.WorkspaceName == workspace)
             .ToList();
 
-        static long Weight(DiskRun run)
+        long Weight(DiskRun run)
         {
-            return run.StoppedForDisk ? run.UsedBytes!.Value * 2 : run.UsedBytes!.Value;
+            var used = run.StoppedForDisk ? run.UsedBytes!.Value * 2 : run.UsedBytes!.Value;
+            return run.MayIncludeFetch ? used : used + fetchBytes;
         }
 
         var reused = same.Where(r => r.Kind == WorkspaceKind.Named && !r.Fresh).Select(Weight).ToList();
@@ -89,16 +95,16 @@ public static class DiskEstimate
             : fresh.Count > 0 ? freshMax
             : reused.Count > 0 ? reused.Max() + knownWorkspaceBytes
             : 0;
-        return new DiskNeed(Math.Min(reuse, capBytes), Math.Min(afresh, capBytes));
+        return new DiskNeed(Math.Min(Math.Max(reuse, fetchBytes), capBytes), Math.Min(Math.Max(afresh, fetchBytes), capBytes));
     }
 
-    /// <summary>The need of a queued script's next run on this fleet (<see cref="Need"/>), capped at the most room any worker the server knows of could make, by its latest readings.</summary>
-    public static DiskNeed NeedOnFleet(IReadOnlyList<DiskRun> newestFirst, string? ownMirror, IReadOnlyCollection<WorkerDisk> fleet)
+    /// <summary>The needs of a queued script's next run on this fleet (<see cref="Need"/>), its repository's mirror being of <paramref name="mirrorBytes"/> (zero if that isn't known). Each is capped at the most room any worker the server knows of could make, by its latest readings.</summary>
+    public static DiskNeeds NeedsOnFleet(IReadOnlyList<DiskRun> newestFirst, string? ownMirror, long mirrorBytes, IReadOnlyCollection<WorkerDisk> fleet)
     {
         var workspace = PredictedWorkspace(newestFirst);
         var known = workspace == null ? 0 : fleet.Select(w => w.Workspaces.GetValueOrDefault(workspace) ?? 0).DefaultIfEmpty(0).Max();
         var best = fleet.Select(w => w.BestRoomBytes(ownMirror)).Where(r => r != null).Select(r => Math.Max(0, r!.Value)).DefaultIfEmpty(long.MaxValue).Max();
-        return Need(newestFirst, known, best);
+        return new DiskNeeds(Need(newestFirst, known, 0, best), Need(newestFirst, known, mirrorBytes, best));
     }
 
     /// <summary>

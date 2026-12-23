@@ -115,7 +115,7 @@ public class JobScheduler
                             continue;
                         }
 
-                        if (await TryAssignAsync(jobs, session, job.Id, wanted, fit, worker.Disk.MinFreeBytes, check.TakeWhileInUse))
+                        if (await TryAssignAsync(jobs, session, job.Id, wanted, fit, worker.Disk, check.TakeWhileInUse))
                         {
                             free.Remove(worker);
                         }
@@ -131,15 +131,15 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Hands this queued job to the worker, to keep <paramref name="minFreeBytes"/> free while it runs: the floor its fit was judged against, so the worker can't keep a different one from the one dispatch planned with. Returns false, leaving the worker free, when the job can't be handed out after all: it was cancelled meanwhile, or its git token can no longer be decrypted (and it has been failed). Caller holds _assignLock and the worker's session lock, and has confirmed it is ready.
+    /// Hands this queued job to the worker, to keep the floor of <paramref name="disk"/> free while it runs: what its fit was judged against, so the worker can't keep a different one from the one dispatch planned with. Returns false, leaving the worker free, when the job can't be handed out after all: it was cancelled meanwhile, or its git token can no longer be decrypted (and it has been failed). Caller holds _assignLock and the worker's session lock, and has confirmed it is ready.
     /// </summary>
-    private async Task<bool> TryAssignAsync(JobRepository jobs, WorkerSession session, Guid jobId, DispatchJob wanted, DiskFit fit, long minFreeBytes, bool takeWhileInUse)
+    private async Task<bool> TryAssignAsync(JobRepository jobs, WorkerSession session, Guid jobId, DispatchJob wanted, DiskFit fit, WorkerDisk disk, bool takeWhileInUse)
     {
         var assignmentId = Guid.NewGuid();
         JobAssignment assignment;
         try
         {
-            assignment = await jobs.GetAssignmentAsync(jobId, assignmentId, minFreeBytes) with { PredictedWorkspace = wanted.Workspace, DiskNeededBytes = fit.NeededBytes, StartFresh = fit.StartFresh, DiskNeededToReuseBytes = wanted.Need.ReuseBytes, TakeWhileInUse = takeWhileInUse };
+            assignment = await jobs.GetAssignmentAsync(jobId, assignmentId, disk.MinFreeBytes) with { PredictedWorkspace = wanted.Workspace, DiskNeededBytes = fit.NeededBytes, StartFresh = fit.StartFresh, DiskNeededToReuseBytes = wanted.NeedOn(disk).ReuseBytes, TakeWhileInUse = takeWhileInUse };
         }
         catch (CryptographicException ex)
         {
@@ -431,13 +431,13 @@ public class JobScheduler
         foreach (var (job, wanted) in queued.Select(q => (q.Row, q.Dispatch)))
         {
             var qualified = disks.Where(w => DispatchPlan.Qualifies(w.Rank, wanted.MinWorkerRank)).Select(w => w.Disk).ToList();
-            if (qualified.Count == 0 || qualified.Any(d => DiskEstimate.Fit(wanted.Workspace, wanted.Mirror, wanted.Need, d) != null))
+            if (qualified.Count == 0 || qualified.Any(d => wanted.FitOn(d) != null))
             {
                 continue;
             }
 
             // Both numbers from the worker nearest to fitting, on its nearer way in, so the room never seems to cover the need. Every one of them has reported its disk: one that hasn't would have fitted.
-            var nearest = qualified.Select(d => DiskEstimate.Gap(wanted.Workspace, wanted.Mirror, wanted.Need, d)!).MinBy(g => g.ShortBytes)!;
+            var nearest = qualified.Select(d => wanted.GapOn(d)!).MinBy(g => g.ShortBytes)!;
             if (await jobs.GetAsync(job.Id) is { } info)
             {
                 noRoom.Add(new NoRoomJob { Job = info, NeededBytes = nearest.NeededBytes, MostRoomBytes = Math.Max(0, nearest.RoomBytes) });
@@ -503,7 +503,11 @@ public class JobScheduler
 
         // Before anything that decides what the outcome does to the job: a run a punt or a cancel stopped changes the job little or not at all, and is still a run.
         var runPunted = await jobs.GetPuntedAssignmentAsync(outcome.JobId) == outcome.AssignmentId;
-        await scope.ServiceProvider.GetRequiredService<RunHistoryRepository>().SaveRunAsync(session.WorkerId, outcome, status, runPunted && status == JobStatus.Cancelled);
+        var firstReport = await scope.ServiceProvider.GetRequiredService<RunHistoryRepository>().SaveRunAsync(session.WorkerId, outcome, status, runPunted && status == JobStatus.Cancelled);
+        if (firstReport && outcome.DiskUse is { StoppedInFetch: true, FetchedBytes: > 0 and var fetched } && await jobs.GetRepoUrlAsync(outcome.JobId) is { } repoUrl)
+        {
+            await scope.ServiceProvider.GetRequiredService<MirrorSizeRepository>().RaiseAsync(MirrorId.Of(repoUrl), fetched);
+        }
 
         // The run an operator punted is over. Stopped, the job goes back in the queue; finished anyway, it completes, but the log says the punt came too late first, where a reader stopping at the terminal status still sees it.
         if (runPunted)

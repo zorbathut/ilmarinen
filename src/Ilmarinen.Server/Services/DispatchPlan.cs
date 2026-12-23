@@ -14,7 +14,32 @@ public sealed record DispatchWorker(int Rank, WorkerDisk Disk)
 }
 
 /// <summary>A queued job, as dispatch sees it: the rank of its minimum worker priority (null for none), the persistent workspace it is expected to use, the git mirror it needs (<see cref="Protocol.MirrorId"/>) and the disk it is expected to take, from its script's latest runs (<see cref="DiskEstimate"/>).</summary>
-public sealed record DispatchJob(int? MinWorkerRank, string? Workspace, string? Mirror, DiskNeed Need);
+public sealed record DispatchJob(int? MinWorkerRank, string? Workspace, string? Mirror, DiskNeeds Needs)
+{
+    /// <summary>The disk it is expected to take on this worker: with the whole repository to fetch if the worker says it has no mirror of it. One that doesn't say, or doesn't list its mirrors, is taken to have it.</summary>
+    public DiskNeed NeedOn(WorkerDisk worker)
+    {
+        return LacksMirror(worker) ? Needs.WithoutMirror : Needs.WithMirror;
+    }
+
+    /// <summary>The worker lists its mirrors, and the job's isn't among them.</summary>
+    public bool LacksMirror(WorkerDisk worker)
+    {
+        return Mirror != null && worker.Mirrors != null && !worker.Mirrors.ContainsKey(Mirror);
+    }
+
+    /// <inheritdoc cref="DiskEstimate.Fit"/>
+    public DiskFit? FitOn(WorkerDisk worker)
+    {
+        return DiskEstimate.Fit(Workspace, Mirror, NeedOn(worker), worker);
+    }
+
+    /// <inheritdoc cref="DiskEstimate.Gap"/>
+    public DiskGap? GapOn(WorkerDisk worker)
+    {
+        return DiskEstimate.Gap(Workspace, Mirror, NeedOn(worker), worker);
+    }
+}
 
 /// <summary>A worker that would take a job but for its disk: how many queued jobs it qualifies for, none of which it has room for (some may not fit however its host is cleared); how far it is from the nearest of them; and how much of its disk is neither free, workspaces nor git mirrors, which freeing would let that one in.</summary>
 public sealed record NoRoomWorker(int Jobs, DiskGap Gap, long OtherUseBytes);
@@ -25,8 +50,9 @@ public sealed record DispatchPick(DispatchWorker Worker, DiskFit Fit);
 /// <summary>
 /// Which free worker takes a queued job. Jobs are offered one at a time in dispatch order (highest job priority, then oldest), and each goes to the highest-priority free worker that qualifies for it and has room for it, or can make room (<see cref="DiskEstimate.Fit"/>). Among workers of that priority:
 /// 1. one that already holds the job's workspace and can reuse it, which saves both the disk a second copy would take and the time making it;
-/// 2. then one with room without deleting anything, then one that deletes least;
-/// 3. then the tightest fit, which keeps the roomiest disks for the jobs that need them.
+/// 2. then one with room without deleting anything;
+/// 3. then one that holds its repository's mirror, which saves fetching it whole, then one that deletes least;
+/// 4. then the tightest fit, which keeps the roomiest disks for the jobs that need them.
 ///
 /// A job no free worker has room for is passed over, and a later job may take the worker it would have had.
 ///
@@ -44,11 +70,12 @@ public static class DispatchPlan
     {
         return free
             .Where(w => Qualifies(w.Rank, job.MinWorkerRank))
-            .Select(w => DiskEstimate.Fit(job.Workspace, job.Mirror, job.Need, w.Disk) is { } fit ? new DispatchPick(w, fit) : null)
+            .Select(w => job.FitOn(w.Disk) is { } fit ? new DispatchPick(w, fit) : null)
             .OfType<DispatchPick>()
             .OrderByDescending(p => p.Worker.Rank)
             .ThenByDescending(p => p.Fit.Reuses)
             .ThenByDescending(p => p.Fit.EvictBytes == 0)
+            .ThenBy(p => job.LacksMirror(p.Worker.Disk))
             .ThenBy(p => p.Fit.EvictBytes)
             .ThenBy(p => p.Fit.LeftoverBytes)
             .ThenBy(p => p.Worker.WorkerId)
@@ -68,7 +95,7 @@ public static class DispatchPlan
 
         // Freeing the other use adds to the room on either way in alike, so the nearest job is the one it would let in first.
         var qualifying = queued.Where(j => Qualifies(rank, j.MinWorkerRank)).ToList();
-        var nearest = qualifying.Select(j => DiskEstimate.Gap(j.Workspace, j.Mirror, j.Need, disk)!).MinBy(g => g.ShortBytes);
+        var nearest = qualifying.Select(j => j.GapOn(disk)!).MinBy(g => g.ShortBytes);
         if (nearest == null || nearest.ShortBytes <= 0 || nearest.ShortBytes > other)
         {
             return null;
