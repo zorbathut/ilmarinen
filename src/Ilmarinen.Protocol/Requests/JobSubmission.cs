@@ -24,6 +24,6 @@ public record JobSubmission
     public string? MinWorkerPriority { get; init; }
     public string? Priority { get; init; }
 
-    /// <summary>The job's steps can safely run again after having run in part, so the server may stop its run and queue it again: a punt, or someone using its worker's machine. Without a pipeline, null means no.</summary>
+    /// <summary>The job's steps can safely run again after having run in part, so the server may stop its run and queue it again: a punt, someone using its worker's machine, its worker running out of disk. Without a pipeline, null means no.</summary>
     public bool? Idempotent { get; init; }
 }

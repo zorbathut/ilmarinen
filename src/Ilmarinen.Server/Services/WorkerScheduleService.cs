@@ -12,7 +12,7 @@ using System;
 namespace Ilmarinen.Server.Services;
 
 /// <summary>
-/// Ticks on every whole minute, the granularity schedules are written in. Dispatch is driven by events, and a schedule opening is none: a tick that finds a worker's schedule open that wasn't at the last tick (closed then, or not yet set) dispatches, so the worker takes what is waiting within a minute; the first tick, with nothing to compare with, dispatches too. Only openings dispatch, so the tick can't mask a missing event dispatch elsewhere. Waking needs no tick of its own, since its rounds read the schedule afresh. A tick also tells the UI when some worker's schedule has opened or closed, so its badge follows.
+/// Ticks on every whole minute, the granularity schedules are written in. Dispatch is driven by events, and a schedule opening is none: a tick that finds a worker's schedule open that wasn't at the last tick (closed then, or not yet set) dispatches, so the worker takes what is waiting within a minute; the first tick, with nothing to compare with, dispatches too. So does each tick while a job waits for a worker other than the free ones that stopped it for disk (<see cref="JobScheduler.HoldsJobForAnotherWorker"/>). Nothing else dispatches, so the tick can't mask a missing event dispatch elsewhere. Waking needs no tick of its own, since its rounds read the schedule afresh. A tick also tells the UI when some worker's schedule has opened or closed, so its badge follows.
 /// </summary>
 public sealed class WorkerScheduleService : BackgroundService
 {
@@ -58,7 +58,7 @@ public sealed class WorkerScheduleService : BackgroundService
         }
     }
 
-    /// <summary>One tick: tells the UI if any worker's schedule has opened or closed since the last, and dispatches if one has opened.</summary>
+    /// <summary>One tick: tells the UI if any worker's schedule has opened or closed since the last, and dispatches if one has opened, or a job is being kept for a worker that may no longer be coming.</summary>
     public async Task TickAsync()
     {
         Dictionary<Guid, bool> offSchedule;
@@ -86,7 +86,7 @@ public sealed class WorkerScheduleService : BackgroundService
         {
             _uiEvents.NotifyWorkersChanged();
         }
-        if (offSchedule.Any(w => !w.Value && (!before.TryGetValue(w.Key, out var off) || off)))
+        if (_scheduler.HoldsJobForAnotherWorker || offSchedule.Any(w => !w.Value && (!before.TryGetValue(w.Key, out var off) || off)))
         {
             await _scheduler.DispatchAsync();
         }

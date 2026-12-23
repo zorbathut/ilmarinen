@@ -4,7 +4,7 @@ using System;
 namespace Ilmarinen.Database.Entities;
 
 /// <summary>
-/// One run of a job, as its worker reported it over (Ilmarinen.Protocol.Requests.JobOutcome): punted and cancelled runs too, whose figures the job itself drops. Written once and kept for good. A run whose worker died with it reports nothing, and has no row.
+/// One run of a job, as its worker reported it over (Ilmarinen.Protocol.Requests.JobOutcome): punted and cancelled runs too, whose figures the job itself drops. Written once and kept for good. A job's runs stopped for disk are what decides whether it is queued again, and where (JobRepository.GetDiskStopsAsync). A run whose worker died with it reports nothing, and has no row.
 /// </summary>
 public class JobRun
 {
@@ -31,6 +31,9 @@ public class JobRun
 
     // What fetching the repository took, apart from DiskUsedBytes. Null for a run by a worker before protocol v5, whose DiskUsedBytes includes it.
     public long? FetchedBytes { get; set; }
+
+    // It was stopped for disk while fetching. Null from a worker before protocol v5.
+    public bool? StoppedInFetch { get; set; }
 
     // Free space as the job arrived, before any was made for it, and once the run had cleaned up behind it. These and the setup times are null from a worker before protocol v4.
     public long? FreeBytesAtStart { get; set; }

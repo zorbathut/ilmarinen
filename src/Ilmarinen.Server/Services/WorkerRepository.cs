@@ -183,6 +183,15 @@ public class WorkerRepository
             .ToList();
     }
 
+    /// <summary>The workers that are ready, or will be once what they are doing is over: a job, the moments between a job's outcome and saying they are idle (when they are neither ready nor busy), or a host check they owe. What a job can wait for.</summary>
+    public async Task<IReadOnlyList<DispatchWorker>> GetReadyOnceIdleAsync()
+    {
+        return (await GetConnectedWorkersAsync(_time.GetUtcNow()))
+            .Where(w => WorkerReadiness.IsReadyOnceIdle(w.Session, w.Hold, diagnosticOwed: false, w.Gate.HoldsBack, _bundles.CurrentHash))
+            .Select(w => new DispatchWorker(w.Rank, DiskOf(w.Session.WorkerId, w.MinFreeSetting, w.ProtocolVersion)))
+            .ToList();
+    }
+
     /// <summary>The worker as dispatch would see it once the job it runs now is over, or null if it wouldn't be ready even then (offline, paused or off schedule now, held, owing a diagnostic, about to update).</summary>
     public async Task<DispatchWorker?> GetOnceIdleAsync(Guid workerId)
     {

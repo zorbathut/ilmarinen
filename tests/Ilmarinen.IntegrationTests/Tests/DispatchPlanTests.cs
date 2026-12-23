@@ -283,4 +283,20 @@ public class DispatchPlanTests
         var fetcher = WithMirrors(25, "old-a", "old-b");
         Assert.That(DispatchPlan.Pick(Fetches20, [fetcher, holder])!.Worker, Is.EqualTo(holder));
     }
+
+    [Test]
+    public void AJobStoppedForDisk_IsKeptFromThatWorker_OnlyWhileAnotherThatQualifiesHasRoom()
+    {
+        var stopper = Disk(2, freeGb: 100);
+        var other = Disk(1, freeGb: 100);
+        var small = Disk(1, freeGb: 5);
+        var job = Job(null, freshGb: 20);
+        IReadOnlySet<Guid> stoppedOn = new HashSet<Guid> { stopper.WorkerId };
+
+        Assert.That(DispatchPlan.Pick(DispatchPlan.HoldFrom(job, stoppedOn, [stopper, other]), [stopper]), Is.Null, "the other is busy, or asleep");
+        Assert.That(DispatchPlan.Pick(DispatchPlan.HoldFrom(job, stoppedOn, [stopper, other]), [stopper, other])!.Worker, Is.EqualTo(other), "though of lower priority");
+        Assert.That(DispatchPlan.Pick(DispatchPlan.HoldFrom(job, stoppedOn, [stopper, small]), [stopper])!.Worker, Is.EqualTo(stopper));
+        Assert.That(DispatchPlan.Pick(DispatchPlan.HoldFrom(job with { MinWorkerRank = 2 }, stoppedOn, [stopper, other]), [stopper])!.Worker, Is.EqualTo(stopper));
+        Assert.That(DispatchPlan.Pick(DispatchPlan.HoldFrom(job, stoppedOn, [stopper]), [stopper])!.Worker, Is.EqualTo(stopper));
+    }
 }

@@ -34,7 +34,7 @@ public class Job
     public required Guid PriorityId { get; set; }
     public Priority? Priority { get; set; }
 
-    // Its steps can safely run again after having run in part. Only then does the server queue a job again once a run of it has started: when it is punted.
+    // Its steps can safely run again after having run in part. Only then does the server queue a job again once a run of it has started: when it is punted, or its worker stopped it for disk.
     public bool Idempotent { get; set; }
 
     // What the run worked in and the disk it took, as its worker reported (JobDiskUse): what the server learns the script's disk needs from. Null until a worker reports the run finished.

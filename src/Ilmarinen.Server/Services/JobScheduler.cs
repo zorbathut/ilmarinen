@@ -18,6 +18,9 @@ public record PuntAnswer(PuntStatus Status, PuntForecastInfo? Forecast, bool Wor
 
 public class JobScheduler
 {
+    /// <summary>How many times workers may stop a job for disk before it fails: a try as predicted, one asking for twice that, and one asking for twice as much again, or for all the room there is.</summary>
+    public const int MaxDiskStops = 3;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly WorkerMessenger _messenger;
     private readonly WorkerSessions _sessions;
@@ -32,6 +35,15 @@ public class JobScheduler
 
     // A cancel and the worker's own report of the same job complete concurrently, and each creates notifications only where the other hasn't left one pending; serialized, each sees what the other did. The innermost lock: taken inside _assignLock and inside session locks, so nothing may take either while holding this.
     private readonly SemaphoreSlim _notificationLock = new(1, 1);
+
+    // Set by each dispatch, under _assignLock.
+    private volatile bool _holdsForAnother;
+
+    /// <summary>The last dispatch kept a job stopped for disk from a free worker that had stopped it, for another that was busy or asleep. What ends that wait needn't be an event that dispatches (that worker may be paused, disconnect or fail to wake), so while this is so, <see cref="WorkerScheduleService"/> dispatches each minute.</summary>
+    public bool HoldsJobForAnotherWorker
+    {
+        get { return _holdsForAnother; }
+    }
 
     public JobScheduler(
         IServiceScopeFactory scopeFactory,
@@ -68,7 +80,7 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Hands queued jobs to ready workers: each queued job in dispatch order (highest job priority, then oldest) goes to the highest-priority ready worker that qualifies for it, preferring one that holds its workspace (<see cref="DispatchPlan"/>). Nothing running is ever displaced for a higher-priority job. Called whenever readiness or the queue may have changed — a job is submitted or handed back, a worker resumes or reports a new state, a worker's priority changes or its mode stops holding it back — and keeps going until no ready worker will take another job, so a queued job never sits behind an idle worker that meets its minimum priority.
+    /// Hands queued jobs to ready workers: each queued job in dispatch order (highest job priority, then oldest) goes to the highest-priority ready worker that qualifies for it, preferring one that holds its workspace (<see cref="DispatchPlan"/>). Nothing running is ever displaced for a higher-priority job. Called whenever readiness or the queue may have changed — a job is submitted or handed back, a worker resumes or reports a new state, a worker's priority changes or its mode stops holding it back — and keeps going until no ready worker will take another job, so a queued job never sits behind an idle worker that meets its minimum priority and has room for it, unless that worker has stopped it for disk and another can be waited for.
     ///
     /// The matching is greedy: a job offered first takes its best worker even when a later job could only have run there, and then waits.
     ///
@@ -89,18 +101,24 @@ public class JobScheduler
             var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
             // One pass is enough: each worker takes at most one job, and after that it is busy. A worker that frees up meanwhile, or a job submitted meanwhile, raises its own DispatchAsync, which is waiting on this lock.
+            _holdsForAnother = false;
             var free = (await workers.GetReadyWorkersByPriorityAsync()).ToList();
             if (free.Count == 0)
             {
                 return;
             }
 
-            foreach (var queued in await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync()))
+            foreach (var queued in await _waker.HoldBackAsync(await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync())))
             {
                 var (job, wanted) = (queued.Row, queued.Dispatch);
                 if (free.Count == 0)
                 {
                     return;
+                }
+
+                if (free.Any(w => wanted.NotOn.Contains(w.WorkerId)))
+                {
+                    _holdsForAnother = true;
                 }
 
                 while (DispatchPlan.Pick(wanted, free) is { Worker: var worker, Fit: var fit })
@@ -509,6 +527,27 @@ public class JobScheduler
             await scope.ServiceProvider.GetRequiredService<MirrorSizeRepository>().RaiseAsync(MirrorId.Of(repoUrl), fetched);
         }
 
+        // Stopped for disk, which is seldom the job's own fault: an idempotent job goes back in the queue, as long as it has tries left. A punt asked for that anyway.
+        if (status == JobStatus.Failed && outcome.DiskUse?.StoppedForDisk == true && await jobs.IsRunningUnderAsync(outcome.JobId, session.WorkerId, outcome.AssignmentId))
+        {
+            var stops = (await jobs.GetDiskStopsAsync([outcome.JobId])).Count;
+            if (!(await jobs.GetAsync(outcome.JobId))!.Idempotent)
+            {
+                await _logStream.AppendLineAsync(outcome.JobId, "The job isn't marked idempotent, so it fails instead of being queued again.");
+            }
+            else if (stops < MaxDiskStops || runPunted)
+            {
+                if (await RequeueStoppedForDiskAsync(session.WorkerId, outcome.JobId, outcome.AssignmentId, stops))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                await _logStream.AppendLineAsync(outcome.JobId, $"Workers have now stopped this job for disk {stops} times, so it fails instead of being queued again.");
+            }
+        }
+
         // The run an operator punted is over. Stopped, the job goes back in the queue; finished anyway, it completes, but the log says the punt came too late first, where a reader stopping at the terminal status still sees it.
         if (runPunted)
         {
@@ -874,7 +913,7 @@ public class JobScheduler
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
 
         var owner = await jobs.GetAssignedWorkerAsync(jobId);
-        var queue = await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync(), asIfQueued: jobId);
+        var queue = await _waker.HoldBackAsync(await jobs.GetQueuedForDispatchAsync(await workers.GetFleetAsync(), asIfQueued: jobId));
         var punted = queue.FirstOrDefault(q => q.Row.Id == jobId);
         if (punted == null)
         {
@@ -898,6 +937,19 @@ public class JobScheduler
     /// </summary>
     public async Task<bool> RequeuePuntedAsync(Guid workerId, Guid jobId, Guid? assignmentId, string how)
     {
+        return await RequeueRunAsync(workerId, jobId, (jobs, sequence) => jobs.RequeuePuntedAsync(jobId, workerId, assignmentId, sequence), where => $"The punted run {how} on {where}.");
+    }
+
+    /// <summary>As <see cref="RequeuePuntedAsync"/>, for a job whose worker stopped the run because its disk was nearly full, the <paramref name="stops"/>th time that has happened to the job.</summary>
+    private async Task<bool> RequeueStoppedForDiskAsync(Guid workerId, Guid jobId, Guid assignmentId, int stops)
+    {
+        return await RequeueRunAsync(workerId, jobId, (jobs, sequence) => jobs.RequeueStoppedForDiskAsync(jobId, workerId, assignmentId, sequence), where => $"The run was stopped on {where}: free space there fell below what the worker keeps. {(stops < MaxDiskStops ? $"That is disk stop {stops}; at {MaxDiskStops} the job fails." : $"That is disk stop {stops}, which would fail the job, but it had been punted.")} It goes to a worker that hasn't stopped it, waiting for one that is busy or asleep, unless none could take it.");
+    }
+
+    /// <param name="requeue">Requeues the job, with the next run's log numbered from the given sequence; returns the dropped artifacts' paths, or null if the job is no longer in that run.</param>
+    /// <param name="say">What the log says of the run, given where it was and the commit it built.</param>
+    private async Task<bool> RequeueRunAsync(Guid workerId, Guid jobId, Func<JobRepository, int, Task<IReadOnlyList<string>?>> requeue, Func<string, string> say)
+    {
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var workers = scope.ServiceProvider.GetRequiredService<WorkerRepository>();
@@ -909,7 +961,7 @@ public class JobScheduler
         var dropped = await _logStream.WithServerLogAsync(jobId, async log =>
         {
             var sequence = await log.NextSequenceAsync();
-            var artifacts = await jobs.RequeuePuntedAsync(jobId, workerId, assignmentId, sequence);
+            var artifacts = await requeue(jobs, sequence);
             if (artifacts == null)
             {
                 return null;
@@ -917,7 +969,7 @@ public class JobScheduler
 
             var built = commit != null ? $" (commit {commit[..Math.Min(12, commit.Length)]})" : "";
             log.StartNextRun();
-            await log.WriteLineAsync(sequence, $"The punted run {how} on {workerName}{built}; dropped its metrics, step timings and {artifacts.Count} artifact(s). Queued again; the next run's output follows.");
+            await log.WriteLineAsync(sequence, $"{say(workerName + built)} Dropped its metrics, step timings and {artifacts.Count} artifact(s). Queued again; the next run's output follows.");
             return artifacts;
         });
         if (dropped == null)
@@ -927,9 +979,9 @@ public class JobScheduler
 
         foreach (var (path, error) in scope.ServiceProvider.GetRequiredService<ArtifactRepository>().DeleteFiles(dropped))
         {
-            _logger.LogWarning(error, "Couldn't delete artifact file {Path} of punted job {JobId}; left behind", path, jobId);
+            _logger.LogWarning(error, "Couldn't delete artifact file {Path} of requeued job {JobId}; left behind", path, jobId);
         }
-        _logger.LogInformation("Punted job {JobId} {How} on worker {WorkerId}; queued it again", jobId, how, workerId);
+        _logger.LogInformation("The run of job {JobId} on worker {WorkerId} is over; queued the job again", jobId, workerId);
         _uiEvents.NotifyJobsChanged();
         return true;
     }

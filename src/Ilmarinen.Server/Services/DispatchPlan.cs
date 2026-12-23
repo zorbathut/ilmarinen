@@ -16,6 +16,9 @@ public sealed record DispatchWorker(int Rank, WorkerDisk Disk)
 /// <summary>A queued job, as dispatch sees it: the rank of its minimum worker priority (null for none), the persistent workspace it is expected to use, the git mirror it needs (<see cref="Protocol.MirrorId"/>) and the disk it is expected to take, from its script's latest runs (<see cref="DiskEstimate"/>).</summary>
 public sealed record DispatchJob(int? MinWorkerRank, string? Workspace, string? Mirror, DiskNeeds Needs)
 {
+    /// <summary>Workers it isn't to go to as things stand, though they may have room (<see cref="DispatchPlan.HoldFrom"/>).</summary>
+    public IReadOnlySet<Guid> NotOn { get; init; } = new HashSet<Guid>();
+
     /// <summary>The disk it is expected to take on this worker: with the whole repository to fetch if the worker says it has no mirror of it. One that doesn't say, or doesn't list its mirrors, is taken to have it.</summary>
     public DiskNeed NeedOn(WorkerDisk worker)
     {
@@ -54,9 +57,11 @@ public sealed record DispatchPick(DispatchWorker Worker, DiskFit Fit);
 /// 3. then one that holds its repository's mirror, which saves fetching it whole, then one that deletes least;
 /// 4. then the tightest fit, which keeps the roomiest disks for the jobs that need them.
 ///
+/// A job that a worker stopped for disk is kept from that worker while another could take it, whatever their priorities (<see cref="HoldFrom"/>).
+///
 /// A job no free worker has room for is passed over, and a later job may take the worker it would have had.
 ///
-/// Qualifying is nested by rank — a worker qualifies for everything a lower-priority one does — so this is the same matching as letting the highest-priority free worker take the first job it qualifies for, then the next worker, and so on.
+/// Qualifying is nested by rank — a worker qualifies for everything a lower-priority one does — so, those jobs aside, this is the same matching as letting the highest-priority free worker take the first job it qualifies for, then the next worker, and so on.
 /// </summary>
 public static class DispatchPlan
 {
@@ -65,11 +70,20 @@ public static class DispatchPlan
         return minWorkerRank == null || minWorkerRank <= workerRank;
     }
 
+    /// <summary>
+    /// The job, kept from the workers that have stopped it for disk (<paramref name="stoppedOn"/>) as long as another worker qualifies for it and has room, even if that one is busy or asleep (<paramref name="onOffer"/>): one full worker, free again at once, would otherwise use up every try the job has. With no such worker it may go back to one that stopped it.
+    /// </summary>
+    public static DispatchJob HoldFrom(DispatchJob job, IReadOnlySet<Guid> stoppedOn, IReadOnlyList<DispatchWorker> onOffer)
+    {
+        var another = onOffer.Any(w => !stoppedOn.Contains(w.WorkerId) && Qualifies(w.Rank, job.MinWorkerRank) && job.FitOn(w.Disk) != null);
+        return another ? job with { NotOn = stoppedOn } : job;
+    }
+
     /// <summary>The worker that takes this job, or null if no free worker qualifies and has room. Remaining ties go to the lowest worker ID, so a plan is reproducible.</summary>
     public static DispatchPick? Pick(DispatchJob job, IEnumerable<DispatchWorker> free)
     {
         return free
-            .Where(w => Qualifies(w.Rank, job.MinWorkerRank))
+            .Where(w => Qualifies(w.Rank, job.MinWorkerRank) && !job.NotOn.Contains(w.WorkerId))
             .Select(w => job.FitOn(w.Disk) is { } fit ? new DispatchPick(w, fit) : null)
             .OfType<DispatchPick>()
             .OrderByDescending(p => p.Worker.Rank)

@@ -183,7 +183,7 @@ internal class Commands
         [Option('t', Description = "Git token for HTTPS authentication (or set ILMARINEN_GIT_TOKEN)")] string? token = null,
         [Option("min-worker-priority", Description = "Only run on workers of at least this worker priority, by name; \"any\" for no minimum")] string? minWorkerPriority = null,
         [Option("priority", Description = "Job priority, by name: higher-priority queued jobs are dispatched first")] string? priority = null,
-        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted (default no)")] bool? idempotent = null)
+        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted, or queued again when its worker runs out of disk (default no)")] bool? idempotent = null)
     {
         // Use environment variable as fallback for token
         var gitToken = token ?? Environment.GetEnvironmentVariable("ILMARINEN_GIT_TOKEN");
@@ -229,7 +229,7 @@ internal class Commands
         [Option("ref", Description = "Git ref (defaults to the pipeline's own)")] string? gitRef = null,
         [Option("min-worker-priority", Description = "Only run on workers of at least this worker priority, by name; \"any\" for no minimum")] string? minWorkerPriority = null,
         [Option("priority", Description = "Job priority, by name: higher-priority queued jobs are dispatched first")] string? priority = null,
-        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted (default: as the pipeline says; --idempotent=false for no)")] bool? idempotent = null,
+        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted, or queued again when its worker runs out of disk (default: as the pipeline says; --idempotent=false for no)")] bool? idempotent = null,
         [Option('f', Description = "Stream the job's log until it finishes; " + FollowExitCodes + ". Interrupting cancels the job")] bool follow = false)
     {
         var serverUrl = NormalizeServerUrl(server);

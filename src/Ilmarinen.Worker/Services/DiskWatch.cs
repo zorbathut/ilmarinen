@@ -6,7 +6,7 @@ using System;
 namespace Ilmarinen.Worker.Services;
 
 /// <summary>
-/// Watches free disk space while a job runs: records how low it gets, and stops the job (<see cref="Stopping"/>) before it takes free space below the worker's floor, so a runaway build fails instead of filling the disk of the machine it runs on.
+/// Watches free disk space while a job runs: records how low it gets, and stops the job (<see cref="Stopping"/>) before it takes free space below the worker's floor, so a runaway build is stopped instead of filling the disk of the machine it runs on.
 ///
 /// Fetching the repository is counted apart (<see cref="EnterFetch"/>): what that takes depends on what mirror the worker happened to have, not on the job's script.
 /// </summary>

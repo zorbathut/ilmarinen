@@ -261,6 +261,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<bool?>("StoppedForDisk")
                         .HasColumnType("boolean");
 
+                    b.Property<bool?>("StoppedInFetch")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("WorkerId")
                         .HasColumnType("uuid");
 

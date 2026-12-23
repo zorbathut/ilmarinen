@@ -19,7 +19,7 @@ public enum WakeRequestResult
 }
 
 /// <summary>
-/// Wakes sleeping workers' hosts with wake-on-LAN when queued jobs need them (<see cref="WakePlan"/>), and when an operator asks. Its state is in memory: a server restart forgets wakes in progress and backoffs, which costs at most a wake more than needed. It has a lock of its own and never takes the scheduler's: a wake decides nothing about the queue, and dispatch sends the woken worker its job once it is ready.
+/// Wakes sleeping workers' hosts with wake-on-LAN when queued jobs need them (<see cref="WakePlan"/>), and when an operator asks. Its state is in memory: a server restart forgets wakes in progress and backoffs, which costs at most a wake more than needed. It has a lock of its own and never takes the scheduler's: a wake decides nothing about the queue, and dispatch sends the woken worker its job once it is ready. Knowing who can be woken, it also says which jobs should wait for another worker (<see cref="HoldBackAsync"/>), for dispatch and waking to go by the same.
 /// </summary>
 public sealed class WorkerWaker
 {
@@ -79,10 +79,11 @@ public sealed class WorkerWaker
             var queuedJobs = _hold.Held ? [] : await jobs.GetQueuedForDispatchAsync(await _workers.GetFleetAsync());
             workers = await _workers.GetWakeWorkersAsync();
             var disks = (await _workers.GetDisksAsync(workers.Select(w => w.Id).ToList())).Values.ToList();
+            queuedJobs = await HoldBackAsync(queuedJobs);
             var queued = queuedJobs
                 .Select(q =>
                 {
-                    var noRoom = disks.Where(d => q.Dispatch.FitOn(d) == null).Select(d => d.WorkerId).ToHashSet();
+                    var noRoom = disks.Where(d => q.Dispatch.NotOn.Contains(d.WorkerId) || q.Dispatch.FitOn(d) == null).Select(d => d.WorkerId).ToHashSet();
                     return new WakeJob(q.Row.Id, q.Row.MinWorkerRank, new DateTimeOffset(DateTime.SpecifyKind(q.Row.CreatedAt, DateTimeKind.Utc)), noRoom);
                 })
                 .ToList();
@@ -167,6 +168,20 @@ public sealed class WorkerWaker
 
         await _sender.SendAsync(mac, ct);
         return WakeRequestResult.Sent;
+    }
+
+    /// <summary>The queue with each job stopped for disk kept from the workers that stopped it, where it can go to another (<see cref="DispatchPlan.HoldFrom"/>): one ready now or once its job is over, or asleep and to be woken. Not one waiting for its schedule to open, which could be days.</summary>
+    public async Task<IReadOnlyList<QueuedDispatchJob>> HoldBackAsync(IReadOnlyList<QueuedDispatchJob> queued)
+    {
+        if (queued.All(q => q.StoppedOn.Count == 0))
+        {
+            return queued;
+        }
+
+        var sleepers = (await GetSleepersAsync()).Wakeable;
+        var disks = await _workers.GetDisksAsync(sleepers.Select(w => w.Id).ToList());
+        var onOffer = (await _workers.GetReadyOnceIdleAsync()).Concat(sleepers.Select(w => new DispatchWorker(w.Rank, disks[w.Id]))).ToList();
+        return queued.Select(q => q with { Dispatch = DispatchPlan.HoldFrom(q.Dispatch, q.StoppedOn, onOffer) }).ToList();
     }
 
     /// <summary>For the stuck report: the sleepers that can still be counted on to wake; those that will be, once their closed schedule opens; and those whose last wake failed. Empty while waking is off.</summary>

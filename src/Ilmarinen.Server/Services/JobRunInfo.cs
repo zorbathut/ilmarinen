@@ -20,6 +20,7 @@ public record JobRunInfo
     public long? DiskUsedBytes { get; init; }
     public bool? StoppedForDisk { get; init; }
     public long? FetchedBytes { get; init; }
+    public bool? StoppedInFetch { get; init; }
     public long? FreeBytesAtStart { get; init; }
     public long? FreeBytesAtEnd { get; init; }
     public double? SetupSeconds { get; init; }
@@ -45,6 +46,7 @@ public record JobRunInfo
             DiskUsedBytes = run.DiskUsedBytes,
             StoppedForDisk = run.StoppedForDisk,
             FetchedBytes = run.FetchedBytes,
+            StoppedInFetch = run.StoppedInFetch,
             FreeBytesAtStart = run.FreeBytesAtStart,
             FreeBytesAtEnd = run.FreeBytesAtEnd,
             SetupSeconds = run.SetupSeconds,

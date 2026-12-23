@@ -799,7 +799,7 @@ public class WorkerService : BackgroundService
             }
             catch (OperationCanceledException) when (jobCts.IsCancellationRequested)
             {
-                // Cancelled means a person asked for it. A job the worker dropped because its host is going down, or its disk is filling, is a failure, and reporting it as one now is what keeps it from sitting Running until a reconnect that may never come. The watch has already said why it stopped the job.
+                // Cancelled means a person asked for it. A job the worker dropped because its host is going down, or its disk is filling, is a failure, and reporting it as one now is what keeps it from sitting Running until a reconnect that may never come. (The server may queue one stopped for disk again.) The watch has already said why it stopped the job.
                 var abandoned = !cancel.IsCancellationRequested;
                 if (diskWatch.StoppedForDisk)
                 {

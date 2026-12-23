@@ -61,7 +61,7 @@ The model takes these for granted; this is where the C# makes them true.
 | `SrvHeartbeat` | `WorkerHub.Heartbeat` |
 | `SrvDispatch` | `JobScheduler.DispatchAsync` (readiness: `WorkerReadiness.IsReady`) |
 | `SrvCancel` | `JobScheduler.CancelJobAsync` |
-| `SrvPunt` | `JobScheduler.PuntJobAsync`; its requeue, `JobScheduler.ApplyOutcomeAsync` and `WorkerHub.Resume` → `RequeuePuntedAsync` |
+| `SrvPunt` | `JobScheduler.PuntJobAsync`; its requeue, `JobScheduler.ApplyOutcomeAsync` and `WorkerHub.Resume` → `RequeuePuntedAsync` (the requeue after a disk stop, `RequeueStoppedForDiskAsync`, isn't modelled) |
 | `SrvOperatorDiagnostic` | `JobScheduler.RequestDiagnosticAsync` |
 | `SrvDisconnected` | `WorkerHub.OnDisconnectedAsync` |
 | `WConnect`, `WOnReply` | `WorkerService.OpenSessionAsync`, `SyncAsync`, `SendAsync` |
@@ -80,7 +80,7 @@ Out of scope: waking sleeping workers (the server only sends wake-on-LAN packets
 - The worker's reasons for a hold are one flag: what matters to the protocol is whether one is set. Holds are bounded, and each is eventually released (a restart releases it too, as a new process starts with none); a hold that never ends would strand the worker by design, which is why `WorkerNotStranded` asks only about a worker that isn't holding back.
 - `MaxQueue` bounds how far the worker may run ahead of the server on one connection; it's a bound on the model, not a protocol rule.
 - Results and assignments carry a run number (the assignment id), so a result applies only to the run it reports. Runs are counted only in configurations with punts (or `AltNoRunIdentity`): elsewhere every assignment is run 1, so those configurations keep the state space they had before runs were modelled, and lean on the hand-back guard as they did. That equivalence is argued, not checked: counting runs everywhere puts liveness out of reach.
-- Punts are bounded and the operator's; nothing forces one. The implementation also punts on its own, for a worker set to punt while someone uses its machine, as often as someone sits down at it; such a job may be punted forever, so the model's liveness doesn't hold for it, and these punts are left out. Each is an ordinary punt, under the worker's lock, so the safety properties cover it as they cover an operator's. The forecast that refuses a punt which would come straight back, and naming the run by its start time, are UI and API matters the model leaves out.
+- Punts are bounded and the operator's; nothing forces one. The implementation also punts on its own, for a worker set to punt while someone uses its machine, as often as someone sits down at it; such a job may be punted forever, so the model's liveness doesn't hold for it, and these punts are left out. Each is an ordinary punt, under the worker's lock, so the safety properties cover it as they cover an operator's. The forecast that refuses a punt which would come straight back, and naming the run by its start time, are UI and API matters the model leaves out. Left out too is the requeue of a job whose worker stopped it for disk: it is the punted run's requeue, on a `Failed` outcome instead of a `Cancelled` one, under the same lock and only while the job is still in that run, and it is bounded, at three such stops a job. A job not marked idempotent can be neither punted nor queued again so.
 
 ## Properties
 

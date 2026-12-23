@@ -10,7 +10,7 @@ using System;
 
 namespace Ilmarinen.Server.Services;
 
-/// <summary>What workers did, kept for looking back on: rows written once and never changed, which nothing the server decides goes by. Saving is find-then-add, so callers hold the worker's session lock.</summary>
+/// <summary>What workers did, kept for looking back on: rows written once and never changed. The server decides nothing by them but what becomes of a job stopped for disk, which its earlier such runs say (<see cref="JobRepository.GetDiskStopsAsync"/>). Saving is find-then-add, so callers hold the worker's session lock.</summary>
 public class RunHistoryRepository
 {
     private readonly IlmarinenDbContext _db;
@@ -43,6 +43,7 @@ public class RunHistoryRepository
             DiskUsedBytes = outcome.DiskUse?.UsedBytes,
             StoppedForDisk = outcome.DiskUse?.StoppedForDisk,
             FetchedBytes = outcome.DiskUse?.FetchedBytes,
+            StoppedInFetch = outcome.DiskUse?.StoppedInFetch,
             FreeBytesAtStart = outcome.FreeBytesAtStart,
             FreeBytesAtEnd = outcome.FreeBytesAtEnd,
             SetupSeconds = outcome.Setup?.TotalSeconds,

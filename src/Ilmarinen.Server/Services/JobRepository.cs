@@ -349,12 +349,24 @@ public class JobRepository
     /// </summary>
     public async Task<IReadOnlyList<string>?> RequeuePuntedAsync(Guid id, Guid workerId, Guid? assignmentId, int logSequenceBase)
     {
-        await using var transaction = await _db.Database.BeginTransactionAsync();
-
-        var rows = await _db.Jobs
+        return await RequeueRunAsync(id, _db.Jobs
             .Where(PuntPending)
             .Where(j => j.Id == id && j.WorkerId == workerId)
-            .Where(j => assignmentId == null || j.AssignmentId == assignmentId)
+            .Where(j => assignmentId == null || j.AssignmentId == assignmentId), logSequenceBase);
+    }
+
+    /// <summary>As <see cref="RequeuePuntedAsync"/>, for a job whose worker stopped the run for disk: only while it is still Running for this worker under that assignment, so one cancelled meanwhile stays cancelled.</summary>
+    public async Task<IReadOnlyList<string>?> RequeueStoppedForDiskAsync(Guid id, Guid workerId, Guid assignmentId, int logSequenceBase)
+    {
+        return await RequeueRunAsync(id, _db.Jobs.Where(j => j.Id == id && j.Status == JobStatus.Running && j.WorkerId == workerId && j.AssignmentId == assignmentId), logSequenceBase);
+    }
+
+    /// <param name="run">The job, if it is still in the run that is over.</param>
+    private async Task<IReadOnlyList<string>?> RequeueRunAsync(Guid id, IQueryable<Job> run, int logSequenceBase)
+    {
+        await using var transaction = await _db.Database.BeginTransactionAsync();
+
+        var rows = await run
             .ExecuteUpdateAsync(s => s
                 .SetProperty(j => j.Status, JobStatus.Queued)
                 .SetProperty(j => j.WorkerId, (Guid?)null)
@@ -453,20 +465,35 @@ public class JobRepository
             .ToListAsync();
     }
 
-    /// <summary>The queued jobs (<see cref="GetQueuedJobsAsync"/>), each with what dispatch goes by: the workspace its script's latest runs used and the disk its next run will take on this fleet (<see cref="DiskEstimate"/>). With <paramref name="asIfQueued"/>, that job too, in the place dispatch would give it were it queued: what a punt would make of the queue.</summary>
+    /// <summary>The queued jobs (<see cref="GetQueuedJobsAsync"/>), each with what dispatch goes by: the workspace its script's latest runs used and the disk its next run will take on this fleet (<see cref="DiskEstimate"/>). With <paramref name="asIfQueued"/>, that job too, in the place dispatch would give it were it queued: what a punt would make of the queue. To decide where a job goes, pass it through <see cref="Wake.WorkerWaker.HoldBackAsync"/>, which keeps a job from workers that stopped it for disk; this says only who has room.</summary>
     public async Task<IReadOnlyList<QueuedDispatchJob>> GetQueuedForDispatchAsync(IReadOnlyCollection<DispatchWorker> fleet, Guid? asIfQueued = null)
     {
         var queued = await GetQueuedJobsAsync(asIfQueued);
         var history = await GetDiskHistoryAsync(queued.Select(j => (j.RepoUrl, j.ScriptPath)));
+        var stops = (await GetDiskStopsAsync(queued.Select(j => j.Id).ToList())).ToLookup(r => r.JobId, r => r.WorkerId);
         var mirrorSizes = await _mirrorSizes.GetAsync(queued.Select(j => MirrorId.Of(j.RepoUrl)));
         return queued
             .Select(j =>
             {
                 var runs = history.GetValueOrDefault((j.RepoUrl, j.ScriptPath)) ?? [];
                 var mirror = MirrorId.Of(j.RepoUrl);
-                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedsOnFleet(runs, mirror, mirrorSizes.GetValueOrDefault(mirror), j.MinWorkerRank, fleet)));
+                return new QueuedDispatchJob(j, new DispatchJob(j.MinWorkerRank, DiskEstimate.PredictedWorkspace(runs), mirror, DiskEstimate.NeedsOnFleet(runs, mirror, mirrorSizes.GetValueOrDefault(mirror), j.MinWorkerRank, fleet)), stops[j.Id].ToHashSet());
             })
             .ToList();
+    }
+
+    /// <summary>The runs of these jobs that their workers stopped for disk. Not one a punt or a cancel got to first, which ended for that.</summary>
+    public async Task<IReadOnlyList<JobRun>> GetDiskStopsAsync(IReadOnlyCollection<Guid> jobIds)
+    {
+        return await _db.JobRuns.AsNoTracking().Where(IsDiskStop).Where(r => jobIds.Contains(r.JobId)).ToListAsync();
+    }
+
+    private static readonly Expression<Func<JobRun, bool>> IsDiskStop = r => r.StoppedForDisk == true && r.Status == JobStatus.Failed;
+
+    /// <summary>Whether the job is Running for this worker under this assignment.</summary>
+    public async Task<bool> IsRunningUnderAsync(Guid id, Guid workerId, Guid assignmentId)
+    {
+        return await _db.Jobs.AnyAsync(j => j.Id == id && j.Status == JobStatus.Running && j.WorkerId == workerId && j.AssignmentId == assignmentId);
     }
 
     public async Task<string?> GetRepoUrlAsync(Guid id)
@@ -478,7 +505,7 @@ public class JobRepository
     public const int DiskHistorySize = 5;
 
     /// <summary>
-    /// For each of these scripts, its latest <see cref="DiskHistorySize"/> finished runs whose worker reported what they worked in, and as many of its latest fresh runs besides (a persistent workspace's only fresh run is often its very first), newest first; a script with none is left out. Runs that ended before their script said what it works in (WorkspaceKind.Unknown) are left out: a broken commit says nothing about the next run's workspace or disk. Two queries however many scripts.
+    /// For each of these scripts, its latest <see cref="DiskHistorySize"/> finished runs whose worker reported what they worked in, and as many of its latest fresh runs besides (a persistent workspace's only fresh run is often its very first), newest first; a script with none is left out. Runs that ended before their script said what it works in (WorkspaceKind.Unknown) are left out: a broken commit says nothing about the next run's workspace or disk. A job that was stopped for disk and queued again counts too, by the stop that had used the most in each way of working it tried (reusing the workspace, or making it afresh): later jobs of the script needn't be stopped to learn the same, and one job can't fill the history. Three queries however many scripts.
     /// </summary>
     public async Task<IReadOnlyDictionary<(string RepoUrl, string ScriptPath), IReadOnlyList<DiskRun>>> GetDiskHistoryAsync(IEnumerable<(string RepoUrl, string ScriptPath)> scripts)
     {
@@ -501,8 +528,23 @@ public class JobRepository
         var latest = await Latest(reported);
         var latestFresh = await Latest(fresh);
 
+        // Those of jobs that say nothing of a run themselves: queued again, running again, or since cancelled or lost with their worker.
+        var stops = await _db.JobRuns.AsNoTracking()
+            .Where(IsDiskStop)
+            .Where(r => r.WorkspaceKind != null && r.WorkspaceKind != WorkspaceKind.Unknown && r.Job!.WorkspaceKind == null && repoUrls.Contains(r.Job.RepoUrl) && scriptPaths.Contains(r.Job.ScriptPath))
+            .Select(r => new { Finished = r.Job!.CompletedAt != null, Row = new DiskHistoryRow(r.JobId, r.Job.RepoUrl, r.Job.ScriptPath, r.EndedAt, r.WorkspaceKind!.Value, r.WorkspaceName, r.WorkspaceFresh, r.DiskUsedBytes, r.StoppedForDisk, r.FetchedBytes, r.Status) })
+            .ToListAsync();
+        // One of a finished job drops out of the history as a run of its own would, once enough others have come after it.
+        var outdated = latest.GroupBy(r => (r.RepoUrl, r.ScriptPath)).Where(g => g.Count() == DiskHistorySize).ToDictionary(g => g.Key, g => g.Min(r => r.CompletedAt));
+        var stopped = stops
+            .Where(r => !r.Finished || !outdated.TryGetValue((r.Row.RepoUrl, r.Row.ScriptPath), out var oldest) || r.Row.CompletedAt > oldest)
+            .Select(r => r.Row)
+            .GroupBy(r => (r.Id, r.Kind, r.WorkspaceName, r.WorkspaceFresh))
+            .Select(g => g.OrderByDescending(r => r.DiskUsedBytes ?? 0).ThenByDescending(r => r.CompletedAt).First());
+
         return latest.Concat(latestFresh)
             .DistinctBy(r => r.Id)
+            .Concat(stopped)
             .GroupBy(r => (r.RepoUrl, r.ScriptPath))
             .Where(g => wanted.Contains(g.Key))
             .ToDictionary(
@@ -526,6 +568,7 @@ public class JobRepository
         }
     }
 
+    // CompletedAt is when the run ended, for one whose job hasn't.
     private sealed record DiskHistoryRow(Guid Id, string RepoUrl, string ScriptPath, DateTime? CompletedAt, WorkspaceKind Kind, string? WorkspaceName, bool? WorkspaceFresh, long? DiskUsedBytes, bool? StoppedForDisk, long? FetchedBytes, JobStatus Status);
 
     /// <summary>Every job Running, oldest first, with the name of the worker running it.</summary>
@@ -993,7 +1036,7 @@ public record JobLogRun(JobStatus Status, Guid? AssignmentId, int LogSequenceBas
 public record QueuedJobRow(Guid Id, int? MinWorkerRank, DateTime CreatedAt, string RepoUrl, string ScriptPath);
 
 /// <summary>A queued job, and how dispatch sees it.</summary>
-public record QueuedDispatchJob(QueuedJobRow Row, DispatchJob Dispatch);
+public record QueuedDispatchJob(QueuedJobRow Row, DispatchJob Dispatch, IReadOnlySet<Guid> StoppedOn);
 
 public record ScriptEstimates(IReadOnlyDictionary<(Guid WorkerId, string RepoUrl, string ScriptPath), TimeSpan> PerWorker, IReadOnlyDictionary<(string RepoUrl, string ScriptPath), TimeSpan> AcrossWorkers);
 

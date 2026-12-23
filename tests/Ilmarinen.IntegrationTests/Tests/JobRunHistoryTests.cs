@@ -18,7 +18,7 @@ namespace Ilmarinen.IntegrationTests.Tests;
 [Category("Integration")]
 public class JobRunHistoryTests
 {
-    private static readonly JobDiskUse Reused = new() { WorkspaceKind = WorkspaceKind.Named, WorkspaceName = "ws", WorkspaceFresh = false, UsedBytes = 7, StoppedForDisk = true };
+    private static readonly JobDiskUse Reused = new() { WorkspaceKind = WorkspaceKind.Named, WorkspaceName = "ws", WorkspaceFresh = false, UsedBytes = 7, StoppedForDisk = true, FetchedBytes = 3, StoppedInFetch = true };
 
     private IntegrationTestFixture _fixture = null!;
     private DirectedWorker _worker = null!;
@@ -50,6 +50,7 @@ public class JobRunHistoryTests
         var run = (await RunsAsync()).Single();
         Assert.That((run.AssignmentId, run.JobId, run.WorkerId, run.Status, run.Punted), Is.EqualTo((assignment, jobId, _worker.WorkerId, status, false)));
         Assert.That((run.WorkspaceKind, run.WorkspaceName, run.WorkspaceFresh, run.DiskUsedBytes, run.StoppedForDisk), Is.EqualTo(((WorkspaceKind?)WorkspaceKind.Named, "ws", (bool?)false, (long?)7, (bool?)true)));
+        Assert.That((run.FetchedBytes, run.StoppedInFetch), Is.EqualTo(((long?)3, (bool?)true)));
         Assert.That(run.DurationSeconds, Is.EqualTo(1));
         Assert.That(run.EndedAt, Is.EqualTo(DateTime.UtcNow).Within(TimeSpan.FromMinutes(1)));
     }
