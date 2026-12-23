@@ -32,4 +32,16 @@ public class MirrorIdTests
     {
         Assert.That(MirrorId.Of("https://github.com/Org/Repo.git"), Is.EqualTo("ef2e624169930ae6"));
     }
+
+    [TestCase("https://user:secret@github.com/Org/Repo.git", "github.com/Org/Repo")]
+    [TestCase("https://github.com/Org/Repo?token=secret", "github.com/Org/Repo")]
+    [TestCase("git@github.com:Org/Repo.git", "github.com/Org/Repo")]
+    [TestCase("/srv/git/repo", "/srv/git/repo")]
+    [TestCase("user:secret@github.com:Org/Repo.git", null)]
+    [TestCase("user@secret@github.com:Org/Repo.git", null)]
+    [TestCase("no idea", null)]
+    public void RepositoryName_NeverHasCredentials(string url, string? name)
+    {
+        Assert.That(MirrorId.RepositoryName(url), Is.EqualTo(name));
+    }
 }

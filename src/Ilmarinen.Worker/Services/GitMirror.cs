@@ -1,8 +1,10 @@
 using Ilmarinen.Protocol;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System;
 
@@ -12,13 +14,20 @@ namespace Ilmarinen.Worker.Services;
 /// A bare mirror of each repository the worker builds, kept under the workspace root so that each job fetches only what changed and job checkouts can be cloned from it locally.
 ///
 /// Everything here that talks to the remote runs the git command line (<see cref="GitCli.RunRemote"/>), so a stall fails it and a cancel stops it; libgit2 only reads the mirror once it's here. See CLAUDE.md "Distributed Execution".
+///
+/// Nothing here locks: whoever uses a mirror marks it in use first (<see cref="WorkspaceManager.UseMirror"/>), or it can be deleted under them.
 /// </summary>
 public static class GitMirror
 {
     /// <summary>
     /// Lives inside the workspace root so it persists with the workspace volume and shares its filesystem, which the hardlinked local clones need. Workspace names can't start with a dot, so this can't collide with one.
     /// </summary>
-    private const string MirrorsDirectory = ".mirrors";
+    public const string MirrorsDirectory = ".mirrors";
+
+    /// <summary>Where a mirror's own git config says which repository it is of: its directory name is a hash.</summary>
+    private const string RepositorySetting = "ilmarinen.repository";
+
+    private static readonly Regex MirrorName = new(@"^(?<id>[0-9a-f]{16})\.git(?<unfinished>\.(tmp|old)-.+)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// The mirror is never repacked or garbage-collected (a repack could drop objects a job's hardlinked clone is reading), so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into.
@@ -36,7 +45,45 @@ public static class GitMirror
 
     public static string PathFor(string workspaceRoot, string repoUrl)
     {
-        return Path.Combine(workspaceRoot, MirrorsDirectory, $"{MirrorId.Of(repoUrl)}.git");
+        return PathForId(workspaceRoot, MirrorId.Of(repoUrl));
+    }
+
+    public static string PathForId(string workspaceRoot, string id)
+    {
+        return Path.Combine(workspaceRoot, MirrorsDirectory, $"{id}.git");
+    }
+
+    /// <summary>The ids of the mirrors there are, complete ones only.</summary>
+    public static IReadOnlyList<string> List(string workspaceRoot)
+    {
+        return Entries(workspaceRoot)
+            .Select(path => MirrorName.Match(Path.GetFileName(path)))
+            .Where(match => match.Success && !match.Groups["unfinished"].Success)
+            .Select(match => match.Groups["id"].Value)
+            .ToList();
+    }
+
+    /// <summary>The half-built and swapped-out mirrors that interrupted rebuilds left, each with the id of the mirror it was for. A rebuild under way has some too.</summary>
+    public static IReadOnlyList<(string Id, string Path)> Leftovers(string workspaceRoot)
+    {
+        return Entries(workspaceRoot)
+            .Select(path => (Path: path, Match: MirrorName.Match(Path.GetFileName(path))))
+            .Where(entry => entry.Match.Success && entry.Match.Groups["unfinished"].Success)
+            .Select(entry => (entry.Match.Groups["id"].Value, entry.Path))
+            .ToList();
+    }
+
+    /// <summary>The repository the mirror at <paramref name="mirrorPath"/> is of (<see cref="MirrorId.RepositoryName"/>), or null if it doesn't say.</summary>
+    public static string? RepositoryOf(string mirrorPath)
+    {
+        using var repo = new Repository(mirrorPath);
+        if (repo.Config.Get<string>(RepositorySetting, ConfigurationLevel.Local)?.Value is { } name)
+        {
+            return name;
+        }
+
+        // Older versions didn't record it but configured an origin, with whatever credentials were in the URL
+        return repo.Network.Remotes["origin"]?.Url is { } origin ? MirrorId.RepositoryName(origin) : null;
     }
 
     /// <summary>
@@ -89,6 +136,15 @@ public static class GitMirror
             throw;
         }
 
+        try
+        {
+            RecordRepository(path, repoUrl);
+        }
+        catch (LibGit2SharpException ex)
+        {
+            // Only a name to show, so not worth failing the job for; damage worth a rebuild shows when the job reads the mirror
+            logger.LogWarning(ex, "Could not record in the mirror of {RepoUrl} which repository it is of", MirrorId.RepositoryName(repoUrl));
+        }
         return path;
     }
 
@@ -101,7 +157,10 @@ public static class GitMirror
     {
         var path = PathFor(workspaceRoot, repoUrl);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        DeleteLeftovers(path);
+        foreach (var (_, leftover) in Leftovers(workspaceRoot).Where(l => l.Id == MirrorId.Of(repoUrl)))
+        {
+            DirectoryTree.Delete(leftover);
+        }
 
         var building = $"{path}.tmp-{Guid.NewGuid():N}";
         try
@@ -113,6 +172,7 @@ public static class GitMirror
             var defaultBranch = DefaultBranch(building, repoUrl, gitToken, cancellationToken);
             Fetch(building, repoUrl, gitToken, cancellationToken);
             PointHeadAt(building, defaultBranch);
+            RecordRepository(building, repoUrl);
         }
         catch (Exception ex)
         {
@@ -279,6 +339,26 @@ public static class GitMirror
         return new GitCredential(repoUrl, gitToken);
     }
 
+    private static void RecordRepository(string mirrorPath, string repoUrl)
+    {
+        if (MirrorId.RepositoryName(repoUrl) is not { } name)
+        {
+            return;
+        }
+
+        using var repo = new Repository(mirrorPath);
+        if (repo.Config.Get<string>(RepositorySetting, ConfigurationLevel.Local)?.Value != name)
+        {
+            repo.Config.Set(RepositorySetting, name, ConfigurationLevel.Local);
+        }
+    }
+
+    private static string[] Entries(string workspaceRoot)
+    {
+        var directory = Path.Combine(workspaceRoot, MirrorsDirectory);
+        return Directory.Exists(directory) ? Directory.GetDirectories(directory) : [];
+    }
+
     private static int CountPacks(string path)
     {
         var packDir = Path.Combine(path, "objects", "pack");
@@ -288,19 +368,6 @@ public static class GitMirror
         }
 
         return Directory.GetFiles(packDir, "*.pack").Length;
-    }
-
-    /// <summary>
-    /// Removes half-built and swapped-out mirrors that an interrupted rebuild left behind.
-    /// </summary>
-    private static void DeleteLeftovers(string path)
-    {
-        var directory = Path.GetDirectoryName(path)!;
-        var name = Path.GetFileName(path);
-        foreach (var leftover in Directory.GetDirectories(directory, $"{name}.tmp-*").Concat(Directory.GetDirectories(directory, $"{name}.old-*")))
-        {
-            DirectoryTree.Delete(leftover);
-        }
     }
 
     /// <summary>

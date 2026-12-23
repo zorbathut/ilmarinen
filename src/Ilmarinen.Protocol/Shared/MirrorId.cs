@@ -20,6 +20,18 @@ public static class MirrorId
     /// </summary>
     public static string RepositoryKey(string url)
     {
+        return Parse(url).Key;
+    }
+
+    /// <summary>The repository a URL names, fit to show and store: <see cref="RepositoryKey"/>, or null when the URL isn't understood well enough to be sure no credentials are left in it.</summary>
+    public static string? RepositoryName(string url)
+    {
+        var (key, safe) = Parse(url);
+        return safe ? key : null;
+    }
+
+    private static (string Key, bool Safe) Parse(string url)
+    {
         url = url.Trim().TrimEnd('/');
         if (url.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
         {
@@ -30,7 +42,7 @@ public static class MirrorId
         {
             // Only HTTP's port tells servers apart: an SSH port is another way in to the same host's repositories
             var port = (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && !uri.IsDefaultPort ? $":{uri.Port}" : "";
-            return $"{uri.Host.ToLowerInvariant()}{port}{uri.AbsolutePath}";
+            return ($"{uri.Host.ToLowerInvariant()}{port}{uri.AbsolutePath}", true);
         }
 
         // scp-style `user@host:path`
@@ -38,9 +50,10 @@ public static class MirrorId
         var at = url.IndexOf('@');
         if (colon > 0 && !url.Contains("://") && at < colon)
         {
-            return $"{url[(at + 1)..colon].ToLowerInvariant()}/{url[(colon + 1)..].TrimStart('/')}";
+            var host = url[(at + 1)..colon].ToLowerInvariant();
+            return ($"{host}/{url[(colon + 1)..].TrimStart('/')}", !host.Contains('@'));
         }
 
-        return url;
+        return (url, uri is { IsFile: true, UserInfo.Length: 0 });
     }
 }

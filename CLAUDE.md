@@ -293,6 +293,7 @@ Step("build")
 3. Worker receives job assignment via SignalR
 4. Worker fetches into its per-repo bare mirror (`<WorkspacePath>/.mirrors`), compiles the pipeline script straight from the pinned commit, clones the job checkout locally from the mirror (or updates the persistent workspace from it), and executes locally
    - **The worker talks to git remotes only through the git command line** (`GitCli.RunRemote`), which fails a transfer that goes silent and is killed when the job is cancelled. libgit2's network calls have neither (one hung a job for fourteen hours on a dead connection), so libgit2 only reads the mirror and clones from it locally. `WorkerNetworkConventionTests` checks this.
+   - **Code that uses a mirror marks it in use first** (`WorkspaceManager.UseMirror`), or it can be deleted under it.
 5. Worker streams logs and status updates back via SignalR
 
 ### Agent Communication

@@ -439,6 +439,39 @@ public class GitMirrorTests
         Assert.That(repo.RetrieveStatus().IsDirty, Is.False);
     }
 
+    [Test]
+    public void AMirrorSaysWhichRepositoryItIsOf_HoweverItWasMade()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        Assert.That(GitMirror.RepositoryOf(MirrorPath()), Is.EqualTo(_remoteDir));
+
+        using (var mirror = new Repository(MirrorPath()))
+        {
+            mirror.Config.Unset("ilmarinen.repository", ConfigurationLevel.Local);
+        }
+        Assert.That(GitMirror.RepositoryOf(MirrorPath()), Is.Null, "one from before it was recorded");
+        using (var mirror = new Repository(MirrorPath()))
+        {
+            mirror.Network.Remotes.Add("origin", "https://x-access-token:secret@github.com/Org/Repo.git");
+        }
+        Assert.That(GitMirror.RepositoryOf(MirrorPath()), Is.EqualTo("github.com/Org/Repo"), "an older one, by its origin, without the credentials");
+
+        Sync();
+        Assert.That(GitMirror.RepositoryOf(MirrorPath()), Is.EqualTo(_remoteDir), "recorded by its next job");
+    }
+
+    [Test]
+    public void Sync_AMirrorThatCannotSayWhichRepositoryItIsOf_IsStillSynced()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        // Git reads this config, libgit2 refuses it
+        File.AppendAllText(Path.Combine(MirrorPath(), "config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpreciousObjects = true\n");
+
+        Assert.DoesNotThrow(Sync);
+    }
+
     private void Sync()
     {
         GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance, CancellationToken.None);

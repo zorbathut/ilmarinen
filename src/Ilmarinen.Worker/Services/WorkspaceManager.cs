@@ -18,8 +18,6 @@ namespace Ilmarinen.Worker.Services;
 
 public class WorkspaceManager
 {
-    private const string MirrorsDirName = ".mirrors";
-
     // Where a workspace being deleted is moved first; dot-named, so listings skip it, and no workspace can be named so (WorkspaceConfig.IsValidName refuses a leading dot), so the sweep never takes one.
     private const string DeletingPrefix = ".deleting-";
 
@@ -31,6 +29,9 @@ public class WorkspaceManager
     private readonly WorkerConfig _config;
     private readonly ILogger<WorkspaceManager> _logger;
     private string? _activeWorkspace;
+
+    // The mirror the current job is fetching into or checking out from, by id.
+    private string? _activeMirror;
 
     // Trees moved aside that a delete is still deleting, which the sweep leaves to it.
     private readonly HashSet<string> _deleting = new();
@@ -88,7 +89,7 @@ public class WorkspaceManager
             }
         }
 
-        var mirrors = Path.Combine(_config.WorkspacePath, MirrorsDirName);
+        var mirrors = Path.Combine(_config.WorkspacePath, GitMirror.MirrorsDirectory);
         long? mirrorsSize = Directory.Exists(mirrors) ? (await MeasureAsync(mirrors, cancellationToken))?.TotalBytes : 0;
 
         _lastSizes = sizes;
@@ -127,18 +128,55 @@ public class WorkspaceManager
             var name = _activeWorkspace;
             if (name != null)
             {
-                StampLastUse(name);
+                StampLastUse(Path.Combine(_config.WorkspacePath, name));
             }
             _activeWorkspace = null;
         }
     }
 
     /// <summary>
-    /// A workspace's last use is its directory's modification time, set when a job finishes with it, so the record lives and dies with the workspace.
+    /// Marks the mirror of <paramref name="repoUrl"/>, which needn't exist yet, as in use until the result is disposed: it can't be deleted meanwhile, nor what a rebuild of it is working on. The end of the use becomes its last.
     /// </summary>
-    private void StampLastUse(string name)
+    public IDisposable UseMirror(string repoUrl)
     {
-        var dir = Path.Combine(_config.WorkspacePath, name);
+        var id = MirrorId.Of(repoUrl);
+        lock (_lock)
+        {
+            if (_activeMirror != null)
+            {
+                throw new InvalidOperationException($"Mirror {_activeMirror} is still in use; a worker runs one job at a time.");
+            }
+            _activeMirror = id;
+        }
+        return new MirrorUse(this, id);
+    }
+
+    private sealed class MirrorUse : IDisposable
+    {
+        private readonly WorkspaceManager _manager;
+        private readonly string _id;
+
+        public MirrorUse(WorkspaceManager manager, string id)
+        {
+            _manager = manager;
+            _id = id;
+        }
+
+        public void Dispose()
+        {
+            lock (_manager._lock)
+            {
+                _manager.StampLastUse(GitMirror.PathForId(_manager._config.WorkspacePath, _id));
+                _manager._activeMirror = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The last use of a workspace or mirror is its directory's modification time, set when a job finishes with it, so the record lives and dies with it.
+    /// </summary>
+    private void StampLastUse(string dir)
+    {
         if (!Directory.Exists(dir))
         {
             return;
@@ -150,7 +188,7 @@ public class WorkspaceManager
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Failed to record last use of workspace {WorkspaceName}", name);
+            _logger.LogWarning(ex, "Failed to record the last use of {Path}", dir);
         }
     }
 
@@ -190,7 +228,7 @@ public class WorkspaceManager
         }
 
         WorkspaceDeletionRecord record;
-        var doomed = Path.Combine(_config.WorkspacePath, $"{DeletingPrefix}{Guid.NewGuid():N}");
+        string doomed;
         lock (_lock)
         {
             if (_activeWorkspace == name)
@@ -224,8 +262,7 @@ public class WorkspaceManager
                     FreedBytesEstimate = _lastSizes.GetValueOrDefault(name),
                     LastUsed = Directory.GetLastWriteTimeUtc(workDir)
                 };
-                Directory.Move(workDir, doomed);
-                _deleting.Add(doomed);
+                doomed = MoveAsideUnderLock(workDir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -260,14 +297,39 @@ public class WorkspaceManager
         return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Success };
     }
 
+    /// <summary>Moves a tree to a name nothing looks at, where <see cref="SweepDeletions"/> leaves it alone while it is in <see cref="_deleting"/>. Returns that path.</summary>
+    private string MoveAsideUnderLock(string path)
+    {
+        var doomed = Path.Combine(_config.WorkspacePath, $"{DeletingPrefix}{Guid.NewGuid():N}");
+        Directory.Move(path, doomed);
+        _deleting.Add(doomed);
+        return doomed;
+    }
+
     /// <summary>
-    /// Deletes what earlier deletes moved aside and didn't finish: one that failed partway, or one the worker was stopped in the middle of. Run with each usage measurement, so a tree that couldn't be deleted once is tried again; one a delete is still working on is left to it.
+    /// Deletes what earlier deletes moved aside and didn't finish: one that failed partway, or one the worker was stopped in the middle of. Run with each usage measurement, so a tree that couldn't be deleted once is tried again; one a delete is still working on is left to it. Also deletes what interrupted rebuilds of mirrors left.
     /// </summary>
     public void SweepDeletions()
     {
         if (!Directory.Exists(_config.WorkspacePath))
         {
             return;
+        }
+
+        // Moved aside under the lock, so a job that starts rebuilding the same mirror never meets one half deleted; the loop below deletes them
+        lock (_lock)
+        {
+            foreach (var (_, leftover) in GitMirror.Leftovers(_config.WorkspacePath).Where(l => l.Id != _activeMirror))
+            {
+                try
+                {
+                    _deleting.Remove(MoveAsideUnderLock(leftover));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not move aside what an interrupted rebuild of a mirror left: {Leftover}", leftover);
+                }
+            }
         }
 
         foreach (var remains in Directory.GetDirectories(_config.WorkspacePath, DeletingPrefix + "*"))
@@ -283,11 +345,11 @@ public class WorkspaceManager
             try
             {
                 DirectoryTree.Delete(remains);
-                _logger.LogInformation("Cleared the remains of an unfinished workspace delete: {Remains}", remains);
+                _logger.LogInformation("Cleared the remains of an unfinished delete: {Remains}", remains);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not clear the remains of an unfinished workspace delete: {Remains}", remains);
+                _logger.LogWarning(ex, "Could not clear the remains of an unfinished delete: {Remains}", remains);
             }
         }
     }

@@ -150,6 +150,9 @@ public class JobRunner
     /// <remarks>The fetch from the remote stops when <paramref name="cancellationToken"/> is cancelled; the local git work and the compile can't be interrupted, and the token is checked between them.</remarks>
     private async Task<PreparedJob?> PrepareAsync(string buildDir, CancellationToken cancellationToken)
     {
+        // The checkout hard-links or copies what it needs, so past this method the job no longer cares what becomes of the mirror
+        using var mirrorUse = _workspaceManager.UseMirror(_job.RepoUrl);
+
         // 1. Fetch into the repository's mirror, pin the ref, and compile the script from that commit
         _logger.LogInformation("Fetching {RepoUrl}...", _job.RepoUrl);
         string mirrorPath;
