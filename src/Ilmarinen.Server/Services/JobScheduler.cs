@@ -225,20 +225,74 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Changes a queued job's priorities, then dispatches: a lowered minimum may let an idle worker take it, and a raised priority moves it up the queue. Refused for a job no longer queued.
+    /// Changes a queued job's priorities, then dispatches: a lowered minimum may let an idle worker take it, and a raised priority moves it up the queue. Or changes whether an unfinished job is idempotent (<see cref="Database.Entities.Job.Idempotent"/>), which can punt it (<see cref="UpdateMarkUnderDispatchLockAsync"/>). Or both; it is refused whole if either can't change any more. <paramref name="by"/> finishes "Marked ..." in the job's log, saying where the request came from; new priorities aren't logged.
     /// </summary>
-    public async Task<JobUpdateResult> UpdateJobAsync(Guid jobId, JobUpdate update)
+    public async Task<JobUpdateResult> UpdateJobAsync(Guid jobId, JobUpdate update, string by)
     {
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
 
         // Under the dispatch lock, so a raised minimum can't land between a dispatch reading the queue and handing this job to a worker only the old minimum allowed.
-        var result = await UnderDispatchLockAsync(() => jobs.UpdateAsync(jobId, update));
+        var result = await UnderDispatchLockAsync(() => update.Idempotent == null ? jobs.UpdateAsync(jobId, update) : UpdateMarkUnderDispatchLockAsync(jobs, jobId, update, by));
 
         if (result.Status == JobUpdateStatus.Updated)
         {
             _uiEvents.NotifyJobsChanged();
-            await DispatchAsync();
+            // Dispatch doesn't read the mark
+            if (update.Priority != null || update.MinWorkerPriority != null)
+            {
+                await DispatchAsync();
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Makes an update that changes a job's idempotent mark, under the lock of the worker it is assigned to, like every other change to a worker's jobs: what a punt or a disk stop decides from the mark is then one step with it. A job marked while its worker is to be punted (<see cref="PuntIfInUseUnderLockAsync"/>) is punted here.
+    /// </summary>
+    private async Task<JobUpdateResult> UpdateMarkUnderDispatchLockAsync(JobRepository jobs, Guid jobId, JobUpdate update, string by)
+    {
+        // Only dispatch assigns a job, so under its lock the job can leave this worker but not get another.
+        if (await jobs.GetAssignedWorkerAsync(jobId) is not { } owner)
+        {
+            return await UpdateMarkAsync(jobs, jobId, update, by);
+        }
+
+        using (await _sessions.LockAsync(owner))
+        {
+            var result = await UpdateMarkAsync(jobs, jobId, update, by);
+            // A worker that isn't connected is told by its Resume instead.
+            if (result.Status == JobUpdateStatus.Updated && _sessions.ByWorker(owner) is { } session)
+            {
+                SendCancels(owner, await PuntIfInUseUnderLockAsync(session));
+            }
+            return result;
+        }
+    }
+
+    private async Task<JobUpdateResult> UpdateMarkAsync(JobRepository jobs, Guid jobId, JobUpdate update, string by)
+    {
+        JobUpdateResult? result = null;
+        try
+        {
+            // The change and its line under the log lock, as a cancel's are: no worker's lock serializes this with the cancel of a queued job, whose line must stay the last.
+            result = await _logStream.WithServerLogAsync(jobId, async log =>
+            {
+                var updated = await jobs.UpdateAsync(jobId, update);
+                if (updated.MarkChanged)
+                {
+                    await log.WriteLineAsync(await log.NextSequenceAsync(), $"Marked {(update.Idempotent == true ? "idempotent" : "not idempotent")} {by} at {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss} UTC.");
+                }
+                return updated;
+            });
+        }
+        finally
+        {
+            // Nothing more may be written for a job that's gone or over, nor for one an unknown priority was given for: drop the log state just loaded.
+            if (result is null or { Status: JobUpdateStatus.NotFound or JobUpdateStatus.Finished })
+            {
+                await _logStream.FlushAsync(jobId);
+            }
         }
         return result;
     }
@@ -885,7 +939,7 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Punts the job a worker is running if its mode says to while someone uses its machine and someone is (<see cref="WorkerReadiness.PuntsRunningJob"/>), and returns the runs it punted, for the caller to stop: by <see cref="SendCancels"/>, or in Resume's AbortAssignments. Caller holds the worker's lock, under which it changed what the rule reads (the worker's state, or its mode), so the decision and the change are one step. Called wherever that can become true; see CLAUDE.md "Punting while in use". Not forecast: while someone is at the machine the worker won't be ready, so the job can't come straight back to it.
+    /// Punts the job a worker is running if its mode says to while someone uses its machine and someone is (<see cref="WorkerReadiness.PuntsRunningJob"/>), and returns the runs it punted, for the caller to stop: by <see cref="SendCancels"/>, or in Resume's AbortAssignments. Caller holds the worker's lock, under which it changed what the rule reads (the worker's state, its mode, or the job's idempotent mark), so the decision and the change are one step. Called wherever that can become true; see CLAUDE.md "Punting while in use". Not forecast: while someone is at the machine the worker won't be ready, so the job can't come straight back to it.
     /// </summary>
     public async Task<IReadOnlyList<RunningAssignment>> PuntIfInUseUnderLockAsync(WorkerSession session)
     {

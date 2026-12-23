@@ -259,39 +259,65 @@ public class JobRepository
     }
 
     /// <summary>
-    /// Changes a job's priorities if it is still Queued: once assigned they have done their work. Unknown names throw <see cref="InvalidSubmissionException"/>. Must run under the dispatch lock (<see cref="JobScheduler.UpdateJobAsync"/>), or a dispatch that read the old values could assign the job to a worker the new minimum excludes.
+    /// Changes a job's priorities if it is still Queued (once assigned they have done their work), and whether it is idempotent if it hasn't finished: all that was asked, or nothing. Unknown names throw <see cref="InvalidSubmissionException"/>. Must run under the locks <see cref="JobScheduler.UpdateJobAsync"/> takes: a dispatch that read the old priorities could assign the job to a worker the new minimum excludes, and an outcome or a punt that read the old mark would act on it.
     /// </summary>
     public async Task<JobUpdateResult> UpdateAsync(Guid id, JobUpdate update)
     {
         var priorityId = update.Priority != null ? (await _priorities.ResolveAsync(PriorityKind.Job, update.Priority)).Id : (Guid?)null;
         var setMinimum = update.MinWorkerPriority != null;
         var minimumId = setMinimum ? (await _priorities.ResolveMinimumAsync(update.MinWorkerPriority!))?.Id : null;
+        var setsPriorities = priorityId != null || setMinimum;
+        var idempotent = update.Idempotent;
 
+        var allowed = _db.Jobs.Where(j => j.Id == id);
+        if (setsPriorities)
+        {
+            allowed = allowed.Where(j => j.Status == JobStatus.Queued);
+        }
+        if (idempotent != null)
+        {
+            allowed = allowed.Where(j => !FinishedStatuses.Contains(j.Status));
+        }
+        if (idempotent == false)
+        {
+            // Its run is already being stopped, and the job would be queued again all the same.
+            allowed = allowed.Where(NoPuntPending);
+        }
+
+        var markChanges = idempotent != null && await _db.Jobs.AnyAsync(j => j.Id == id && j.Idempotent != idempotent);
         while (true)
         {
-            // Both setters every time, each keeping the current value when its field wasn't given: the setters are an expression tree, so they can't be chosen with an if, and ExecuteUpdate needs at least one.
-            var rows = await PriorityRepository.WritingReferencesAsync(() => _db.Jobs
-                .Where(j => j.Id == id && j.Status == JobStatus.Queued)
+            // Every setter every time, each keeping the current value when its field wasn't given: the setters are an expression tree, so they can't be chosen with an if, and ExecuteUpdate needs at least one.
+            var rows = await PriorityRepository.WritingReferencesAsync(() => allowed
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(j => j.PriorityId, j => priorityId ?? j.PriorityId)
-                    .SetProperty(j => j.MinWorkerPriorityId, j => setMinimum ? minimumId : j.MinWorkerPriorityId)));
+                    .SetProperty(j => j.MinWorkerPriorityId, j => setMinimum ? minimumId : j.MinWorkerPriorityId)
+                    .SetProperty(j => j.Idempotent, j => idempotent ?? j.Idempotent)));
 
             if (rows > 0)
             {
-                return new JobUpdateResult(JobUpdateStatus.Updated, null);
+                return new JobUpdateResult(JobUpdateStatus.Updated, MarkChanged: markChanges);
             }
 
             var status = await _db.Jobs.Where(j => j.Id == id).Select(j => (JobStatus?)j.Status).FirstOrDefaultAsync();
             if (status == null)
             {
-                return new JobUpdateResult(JobUpdateStatus.NotFound, null);
+                return new JobUpdateResult(JobUpdateStatus.NotFound);
             }
-
-            // A hand-back or a Pending job's queueing doesn't take the dispatch lock, and can make the job Queued between the two reads: try again rather than refuse a job that is queued.
-            if (status != JobStatus.Queued)
+            if (idempotent != null && FinishedStatuses.Contains(status.Value))
+            {
+                return new JobUpdateResult(JobUpdateStatus.Finished, status);
+            }
+            if (setsPriorities && status != JobStatus.Queued)
             {
                 return new JobUpdateResult(JobUpdateStatus.NotQueued, status);
             }
+            if (idempotent == false && await _db.Jobs.Where(PuntPending).AnyAsync(j => j.Id == id))
+            {
+                return new JobUpdateResult(JobUpdateStatus.PuntPending, status);
+            }
+
+            // What refused it is over by now. A hand-back or a Pending job's queueing doesn't take the dispatch lock, and can make the job Queued between the two reads: try again rather than refuse what is allowed.
         }
     }
 
@@ -950,6 +976,7 @@ public class JobRepository
 
     /// <summary>A punt is pending while the job runs the assignment it was for (<see cref="TryRequestPuntAsync"/>).</summary>
     private static readonly Expression<Func<Job, bool>> PuntPending = j => j.Status == JobStatus.Running && j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId;
+    private static readonly Expression<Func<Job, bool>> NoPuntPending = Expression.Lambda<Func<Job, bool>>(Expression.Not(PuntPending.Body), PuntPending.Parameters);
     private static readonly Func<Job, bool> IsPuntPending = PuntPending.Compile();
 
     /// <summary>Jobs read with their priorities, in the same statement: a priority deleted between two reads would leave a job naming one that is gone.</summary>

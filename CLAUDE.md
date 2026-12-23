@@ -410,10 +410,11 @@ In `WorkerMode.PuntWhileInUse` a worker takes no new jobs while someone is using
 - **The rule** is `WorkerReadiness.PuntsRunningJob`, enforced by `JobScheduler.PuntIfInUseUnderLockAsync`. It is an invariant checked wherever it can become true, under the worker's lock that the change itself is made under, so decision and change are one step:
   - in `ReportState`, which sends the cancel;
   - in `Resume`, which stops the run through the answer's `AbortAssignments` rather than a cancel racing it;
-  - in `SetWorkerModeAsync`, which takes the worker's lock inside the dispatch lock, as dispatch does.
+  - in `SetWorkerModeAsync`, which takes the worker's lock inside the dispatch lock, as dispatch does;
+  - in `UpdateJobAsync`, when a job is marked idempotent, under the same two locks.
 
-  **Any new way to change a worker's mode or learn its hold must call it too, under the worker's lock.**
-- **Only an idempotent job is ever rerun.** `Job.Idempotent`, off unless the submission or its pipeline says so, means its steps can safely run again after having run in part. Whatever stops a started run to run the job again, or queues a job again after its run was stopped, must check it, as punts (`JobRepository.TryRequestPuntAsync`) and disk stops (`JobScheduler.ApplyOutcomeAsync`) do. So a job without it runs on here while someone is at the machine.
+  **Any new way to change a worker's mode, learn its hold or change a job's mark must call it too, under the worker's lock.** So a job's mark is changed only through `JobScheduler.UpdateJobAsync`.
+- **Only an idempotent job is queued again once a run of it was stopped.** `Job.Idempotent`, off unless the submission or its pipeline says so, means its steps can safely run again after having run in part. It can be changed until the job finishes, except that it can't be taken off while a punt is pending. It counts when a run is stopped, so a job already back in the queue starts again even if the mark is then taken off. Whatever stops a started run to run the job again, or queues a job again after its run was stopped, must check it, as punts (`JobRepository.TryRequestPuntAsync`) and disk stops (`JobScheduler.ApplyOutcomeAsync`) do. So a job without it runs on here while someone is at the machine.
 - **An autopunt is an ordinary punt.** Only the job log says it was automatic. Nothing forecasts it: while someone is at the machine the worker isn't ready, so the job can't come straight back to it. It punts even when no other worker can take the job: the job waits, and restarts from scratch here once the user leaves, with no cap on how often. The protocol model (`spec/`) leaves this out: its punts are bounded.
 - **A wedge alert may follow** when only this worker qualifies for the punted job, as it can for any Normal-mode worker in use.
 

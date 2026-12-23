@@ -193,7 +193,7 @@ public class JobPriorityDispatchTests
 
     private async Task UpdateAsync(Guid jobId, JobUpdate update)
     {
-        var result = await Scheduler.UpdateJobAsync(jobId, update);
+        var result = await Scheduler.UpdateJobAsync(jobId, update, "from a test");
         Assert.That(result.Status, Is.EqualTo(JobUpdateStatus.Updated));
     }
 

@@ -18,7 +18,7 @@ using System;
 
 namespace Ilmarinen.IntegrationTests.Tests;
 
-/// <summary>PUT /api/jobs/{id}: a queued job's priorities can be changed, and nothing else's.</summary>
+/// <summary>PUT /api/jobs/{id}: a queued job's priorities can be changed, and no other's. Its idempotent mark is <see cref="IdempotentChangeTests"/>'.</summary>
 [TestFixture]
 [Category("Integration")]
 public class JobUpdateTests

@@ -125,22 +125,26 @@ public class JobsController : ControllerBase
         return Ok(finished ? job with { MemoryStalls = MemoryStalls.Of(await _metrics.GetRecordsAsync(id)) } : job);
     }
 
-    /// <summary>Changes a queued job's priorities: 409 once it is no longer queued, 400 for a name that isn't a priority.</summary>
+    /// <summary>Changes a queued job's priorities, or whether an unfinished job is idempotent: all that is given, or none of it. 409 for what can't change any more, 400 for a name that isn't a priority.</summary>
     [HttpPut("{id}")]
     public async Task<ActionResult<JobInfo>> UpdateJob(Guid id, [FromBody] JobUpdate update)
     {
-        if (update.Priority == null && update.MinWorkerPriority == null)
+        if (update.Priority == null && update.MinWorkerPriority == null && update.Idempotent == null)
         {
-            return BadRequest(new { error = "Nothing to change: give priority, minWorkerPriority, or both." });
+            return BadRequest(new { error = "Nothing to change: give priority, minWorkerPriority or idempotent." });
         }
 
-        var result = await _scheduler.UpdateJobAsync(id, update);
+        var result = await _scheduler.UpdateJobAsync(id, update, RestCaller.Describe(Request));
         switch (result.Status)
         {
             case JobUpdateStatus.NotFound:
                 return NotFound();
             case JobUpdateStatus.NotQueued:
                 return Conflict(new { error = $"The job is {result.Current}, not queued; only a queued job's priorities can be changed." });
+            case JobUpdateStatus.Finished:
+                return Conflict(new { error = $"The job has finished ({result.Current}); whether it is idempotent can't be changed any more." });
+            case JobUpdateStatus.PuntPending:
+                return Conflict(new { error = "The job is being punted, so it can't be marked not idempotent: its run is being stopped, to be queued again. Cancel the job if it mustn't run again." });
         }
 
         // Read after the dispatch the change triggered, so this may already show the job Running.

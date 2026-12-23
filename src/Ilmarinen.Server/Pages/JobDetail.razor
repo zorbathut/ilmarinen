@@ -93,7 +93,28 @@
                 }
 
                 <span class="detail-label" title="@IdempotentHelp.Text">Idempotent</span>
-                <span class="detail-value">@(job.Idempotent ? "Yes" : "No")</span>
+                @if (job.Status is JobStatus.Success or JobStatus.Failed or JobStatus.Cancelled)
+                {
+                    <span class="detail-value">@(job.Idempotent ? "Yes" : "No")</span>
+                }
+                else
+                {
+                    <span class="detail-value">
+                        <select @key="(job.Idempotent, saves)" disabled="@(saving || job.PuntRequested)" title="@(job.PuntRequested ? "The job is being punted" : IdempotentHelp.Text)"
+                                @onchange="e => UpdateMark((string)e.Value! == bool.TrueString)">
+                            <option value="@bool.FalseString" selected="@(!job.Idempotent)">No</option>
+                            <option value="@bool.TrueString" selected="@job.Idempotent">Yes</option>
+                        </select>
+                        @if (markError != null)
+                        {
+                            <span style="margin-left: 1rem; color: var(--error, red);">@markError</span>
+                        }
+                        else if (job.Status == JobStatus.Running && !job.Idempotent)
+                        {
+                            <span style="margin-left: 1rem;">Marking it punts it at once if its worker punts while in use and someone is using that machine.</span>
+                        }
+                    </span>
+                }
 
                 @if (job.DiskUse is { } disk)
                 {
@@ -223,6 +244,7 @@ else
     private bool saving;
     private int saves;
     private string? priorityError;
+    private string? markError;
     private IReadOnlyList<TableColumn<ArtifactInfo>> artifactColumns = [];
 
     protected override void OnInitialized()
@@ -250,6 +272,7 @@ else
         job = null;
         estimate = null;
         priorityError = null;
+        markError = null;
         memoryStalls = null;
         loading = true;
         jobGuid = Guid.TryParse(Id, out var parsed) ? parsed : default;
@@ -302,7 +325,7 @@ else
         try
         {
             // A job no longer queued needs no message here: the refetch below shows its new status, and the selects give way to plain text.
-            await Scheduler.UpdateJobAsync(jobGuid, update);
+            await Scheduler.UpdateJobAsync(jobGuid, update, "from the web UI");
             (job, estimate) = await FetchJobAsync(jobGuid);
         }
         catch (InvalidSubmissionException ex)
@@ -313,6 +336,45 @@ else
         {
             Logger.LogError(ex, "Changing the priorities of job {JobId} failed", jobGuid);
             priorityError = $"Changing the priorities failed: {ex.Message}";
+        }
+        finally
+        {
+            saving = false;
+            saves++;
+        }
+    }
+
+    private async Task UpdateMark(bool idempotent)
+    {
+        var changed = jobGuid;
+        saving = true;
+        markError = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await Scheduler.UpdateJobAsync(changed, new JobUpdate { Idempotent = idempotent }, "from the web UI");
+            var fetched = await FetchJobAsync(changed);
+            // The page can have moved on to another job meanwhile
+            if (changed != jobGuid)
+            {
+                return;
+            }
+
+            // A job that has finished needs no message: the refetch shows its status, and the select gives way to plain text.
+            if (result.Status == JobUpdateStatus.PuntPending)
+            {
+                markError = "The job was being punted, to be queued again. Cancel it if it mustn't run again.";
+            }
+            (job, estimate) = fetched;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Changing whether job {JobId} is idempotent failed", changed);
+            if (changed == jobGuid)
+            {
+                markError = $"Changing it failed: {ex.Message}";
+            }
         }
         finally
         {
@@ -339,6 +401,11 @@ else
                 return;
             }
 
+            // What it says is about the job as it was
+            if (fetched.Job?.Status != job?.Status)
+            {
+                markError = null;
+            }
             (job, estimate) = fetched;
             // It is shown only beside the selects, so once they are gone it is stale; a job handed back to the queue mustn't bring an old one back.
             if (job?.Status != JobStatus.Queued)
