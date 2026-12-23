@@ -85,7 +85,8 @@ public class JobRepository
             GitTokenMode = submission.GitTokenMode,
             PipelineId = submission.PipelineId,
             MinWorkerPriorityId = minWorkerPriorityId,
-            PriorityId = priorityId
+            PriorityId = priorityId,
+            Idempotent = submission.Idempotent ?? pipeline?.Idempotent ?? false
         };
 
         _db.Jobs.Add(job);
@@ -153,7 +154,7 @@ public class JobRepository
         if (job.Status is not (JobStatus.Failed or JobStatus.Cancelled))
             return null;
 
-        // By name, as any submission names them; a job with no minimum asks for none, so it doesn't inherit one its pipeline has gained since.
+        // By name, as any submission names them; a job with no minimum asks for none, so it doesn't inherit one its pipeline has gained since. Likewise whether it is idempotent.
         var priority = job.Priority!.Name;
         var minWorkerPriority = job.MinWorkerPriority?.Name ?? PriorityNames.AnyWorker;
 
@@ -168,7 +169,8 @@ public class JobRepository
                     ScriptPath = job.ScriptPath,
                     GitTokenMode = GitTokenMode.None,
                     MinWorkerPriority = minWorkerPriority,
-                    Priority = priority
+                    Priority = priority,
+                    Idempotent = job.Idempotent
                 };
 
             case GitTokenMode.Inherit:
@@ -190,7 +192,8 @@ public class JobRepository
                     ScriptPath = job.ScriptPath,
                     GitTokenMode = GitTokenMode.Inherit,
                     MinWorkerPriority = minWorkerPriority,
-                    Priority = priority
+                    Priority = priority,
+                    Idempotent = job.Idempotent
                 };
             }
 
@@ -308,17 +311,23 @@ public class JobRepository
     }
 
     /// <summary>
-    /// Marks the run of a job that started at <paramref name="startedAt"/> on this worker as punted, if it is still that run. The mark is the assignment itself, so it lapses with the run however the run ends.
+    /// Marks the run of a job that started at <paramref name="startedAt"/> on this worker as punted, if it is still that run and the job is idempotent. The mark is the assignment itself, so it lapses with the run however the run ends.
     /// </summary>
     public async Task<PuntRequestResult> TryRequestPuntAsync(Guid id, Guid workerId, DateTime startedAt)
     {
         var rows = await _db.Jobs
             .Where(j => j.Id == id && j.Status == JobStatus.Running && j.WorkerId == workerId && j.StartedAt == startedAt && j.AssignmentId != null)
+            .Where(j => j.Idempotent)
             .Where(j => j.PuntAssignmentId == null || j.PuntAssignmentId != j.AssignmentId)
             .ExecuteUpdateAsync(s => s.SetProperty(j => j.PuntAssignmentId, j => j.AssignmentId));
         if (rows > 0)
         {
             return PuntRequestResult.Requested;
+        }
+
+        if (await _db.Jobs.AnyAsync(j => j.Id == id && !j.Idempotent))
+        {
+            return PuntRequestResult.NotIdempotent;
         }
 
         var pending = await _db.Jobs.Where(PuntPending).AnyAsync(j => j.Id == id && j.WorkerId == workerId && j.StartedAt == startedAt);
@@ -544,7 +553,7 @@ public class JobRepository
     {
         return await _db.Jobs
             .Where(j => j.WorkerId == workerId && j.Status == JobStatus.Running)
-            .Select(j => new RunningAssignment(j.Id, j.AssignmentId, j.WorkerInstanceId, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId))
+            .Select(j => new RunningAssignment(j.Id, j.AssignmentId, j.WorkerInstanceId, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId, j.Idempotent))
             .ToListAsync();
     }
 
@@ -928,6 +937,7 @@ public class JobRepository
             PipelineName = pipelineName,
             MinWorkerPriority = job.MinWorkerPriority is { } minimum ? PriorityRepository.ToRef(minimum) : null,
             PuntRequested = IsPuntPending(job),
+            Idempotent = job.Idempotent,
             Priority = PriorityRepository.ToRef(job.Priority ?? throw new InvalidOperationException("Job loaded without its priority")),
             CanRetry = canRetry,
             RetryBlockedReason = retryBlockedReason,
@@ -964,7 +974,7 @@ public enum JobCursorDirection
 public sealed record JobCursor(JobCursorDirection Direction, Guid JobId);
 
 /// <summary>A job Running for a worker, with when this run started; PuntPending when this run has been punted (<see cref="JobRepository.TryRequestPuntAsync"/>).</summary>
-public record RunningAssignment(Guid JobId, Guid? AssignmentId, Guid? WorkerInstanceId, DateTime? StartedAt, bool PuntPending);
+public record RunningAssignment(Guid JobId, Guid? AssignmentId, Guid? WorkerInstanceId, DateTime? StartedAt, bool PuntPending, bool Idempotent);
 
 /// <summary>What a request to punt a run found.</summary>
 public enum PuntRequestResult
@@ -973,7 +983,8 @@ public enum PuntRequestResult
     AlreadyRequested,
 
     /// <summary>The job isn't Running for that worker under the run the request named.</summary>
-    Stale
+    Stale,
+    NotIdempotent
 }
 
 public record JobLogRun(JobStatus Status, Guid? AssignmentId, int LogSequenceBase);

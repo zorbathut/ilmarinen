@@ -599,7 +599,7 @@ public class JobsController : ControllerBase
     }
 
     /// <summary>
-    /// Stops the job's run and puts the job back in the queue once its worker has stopped it, its log kept. 202 when asked (or already asked) of the worker; 409 when it isn't punted: the job isn't running, the run named has ended, or the job would come straight back to the same worker and Force isn't set.
+    /// Stops the job's run and puts the job back in the queue once its worker has stopped it, its log kept. 202 when asked (or already asked) of the worker; 409 when it isn't punted: the job isn't marked idempotent (which Force doesn't change), it isn't running, the run named has ended, or the job would come straight back to the same worker and Force isn't set.
     /// </summary>
     [HttpPost("{id}/punt")]
     public async Task<ActionResult<PuntResponse>> PuntJob(Guid id, PuntRequest request)

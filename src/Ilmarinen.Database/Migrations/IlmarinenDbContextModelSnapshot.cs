@@ -53,6 +53,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<int>("GitTokenMode")
                         .HasColumnType("integer");
 
+                    b.Property<bool>("Idempotent")
+                        .HasColumnType("boolean");
+
                     b.Property<int>("LogSequenceBase")
                         .HasColumnType("integer");
 
@@ -398,6 +401,9 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<string>("DefaultRef")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<bool>("Idempotent")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("LastTriggeredAt")
                         .HasColumnType("timestamp with time zone");

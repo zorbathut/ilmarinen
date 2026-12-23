@@ -235,7 +235,19 @@ public class TrayStateTests
             Ref = "main",
             ScriptPath = "pipeline.csx",
             StartedAt = startedAt,
+            Idempotent = true,
             Priority = new PriorityRef(Guid.Empty, "test-priority")
         };
+    }
+
+    [Test]
+    public void AJobNotMarkedIdempotent_OffersNoPunt_AndAsksForNoForecast()
+    {
+        var state = new TrayState();
+        var reading = RunningOn(Running(Guid.NewGuid(), Start) with { Idempotent = false });
+        state.Read([reading]);
+
+        Assert.That(PuntItems(state.Menu()).Select(i => i.Enabled), Is.All.False);
+        Assert.That(state.ForecastsDue(Start), Is.Empty);
     }
 }

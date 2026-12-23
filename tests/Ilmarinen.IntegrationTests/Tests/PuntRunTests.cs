@@ -48,7 +48,7 @@ public class PuntRunTests
             """);
         _repo.Commit("Add a gated pipeline that counts its runs");
 
-        var jobId = await _fixture.SubmitJobAsync(new JobSubmission { RepoUrl = _repo.Url, Ref = "master", ScriptPath = "pipeline.csx" });
+        var jobId = await _fixture.SubmitJobAsync(new JobSubmission { RepoUrl = _repo.Url, Ref = "master", ScriptPath = "pipeline.csx", Idempotent = true });
         var runs = Path.Combine(_fixture.WorkerWorkspacePath!, "punt-ws", ".runs");
         var gate = Path.Combine(_fixture.WorkerWorkspacePath!, "punt-ws", ".gate");
         try

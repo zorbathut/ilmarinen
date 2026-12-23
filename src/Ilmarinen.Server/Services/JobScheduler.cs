@@ -742,7 +742,7 @@ public class JobScheduler
     }
 
     /// <summary>
-    /// Punts a job: tells its worker to stop the run, and once the worker reports it stopped, puts the job back in the queue for any worker, its log kept and carried on (<see cref="RequeuePuntedAsync"/>). The job stays Running for its worker until then, so the stopped run and the next never overlap. Refused for a run other than the one that started at <paramref name="startedAt"/>, which the caller saw, and, unless <paramref name="force"/>, when the job would only come straight back to the same worker. Taken under the worker's lock, like a cancel, so never call it holding that lock. <paramref name="by"/> finishes "Punted ..." in the log, saying where the request came from.
+    /// Punts a job: tells its worker to stop the run, and once the worker reports it stopped, puts the job back in the queue for any worker, its log kept and carried on (<see cref="RequeuePuntedAsync"/>). The job stays Running for its worker until then, so the stopped run and the next never overlap. Refused for a run other than the one that started at <paramref name="startedAt"/>, which the caller saw, and, unless <paramref name="force"/>, when the job would only come straight back to the same worker. Always refused for a job that isn't idempotent. Taken under the worker's lock, like a cancel, so never call it holding that lock. <paramref name="by"/> finishes "Punted ..." in the log, saying where the request came from.
     /// </summary>
     public async Task<PuntAnswer?> PuntJobAsync(Guid jobId, DateTime startedAt, bool force, string by)
     {
@@ -759,6 +759,11 @@ public class JobScheduler
             return new PuntAnswer(PuntStatus.NotRunning, null, WorkerConnected: false);
         }
 
+        if ((await jobs.GetAsync(jobId))?.Idempotent == false)
+        {
+            return new PuntAnswer(PuntStatus.NotIdempotent, null, _sessions.ByWorker(owner) != null);
+        }
+
         var forecast = await ForecastPuntAsync(jobId);
         if (forecast.Outcome == PuntOutcome.ComesBack && !force)
         {
@@ -770,6 +775,10 @@ public class JobScheduler
         {
             var connected = _sessions.ByWorker(owner) != null;
             var result = await RequestPuntUnderLockAsync(jobs, owner, workerName, jobId, startedAt, by);
+            if (result == PuntRequestResult.NotIdempotent)
+            {
+                return new PuntAnswer(PuntStatus.NotIdempotent, null, connected);
+            }
             if (result == PuntRequestResult.Stale)
             {
                 return new PuntAnswer(PuntStatus.Stale, forecast, connected);
@@ -824,7 +833,8 @@ public class JobScheduler
         string? name = null;
         foreach (var run in await jobs.GetRunningAssignmentsAsync(session.WorkerId))
         {
-            if (run.PuntPending)
+            // A job that isn't safe to run again stays, whoever is at the machine.
+            if (run.PuntPending || !run.Idempotent)
             {
                 continue;
             }

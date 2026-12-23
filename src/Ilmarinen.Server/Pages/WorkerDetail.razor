@@ -123,7 +123,7 @@
                 <JobsLink JobIds="worker.CurrentJobs" />
                 @foreach (var current in worker.CurrentRuns)
                 {
-                    <PuntButton @key="current.JobId" JobId="current.JobId" Status="JobStatus.Running" StartedAt="current.StartedAt" PuntRequested="current.PuntRequested" />
+                    <PuntButton @key="current.JobId" JobId="current.JobId" Status="JobStatus.Running" StartedAt="current.StartedAt" PuntRequested="current.PuntRequested" Idempotent="current.Idempotent" />
                 }
             </span>
 

@@ -413,6 +413,7 @@ In `WorkerMode.PuntWhileInUse` a worker takes no new jobs while someone is using
   - in `SetWorkerModeAsync`, which takes the worker's lock inside the dispatch lock, as dispatch does.
 
   **Any new way to change a worker's mode or learn its hold must call it too, under the worker's lock.**
+- **Only an idempotent job is ever rerun.** `Job.Idempotent`, off unless the submission or its pipeline says so, means its steps can safely run again after having run in part. Whatever stops a started run to run the job again, or queues a job again after its run was stopped, must check it, as punts do (`JobRepository.TryRequestPuntAsync`). So a job without it runs on here while someone is at the machine.
 - **An autopunt is an ordinary punt.** Only the job log says it was automatic. Nothing forecasts it: while someone is at the machine the worker isn't ready, so the job can't come straight back to it. It punts even when no other worker can take the job: the job waits, and restarts from scratch here once the user leaves, with no cap on how often. The protocol model (`spec/`) leaves this out: its punts are bounded.
 - **A wedge alert may follow** when only this worker qualifies for the punted job, as it can for any Normal-mode worker in use.
 

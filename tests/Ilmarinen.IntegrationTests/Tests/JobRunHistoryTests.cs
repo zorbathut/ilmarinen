@@ -152,7 +152,7 @@ public class JobRunHistoryTests
 
     private async Task<(Guid JobId, Guid AssignmentId)> StartAsync()
     {
-        var jobId = await Scheduler.EnqueueJobAsync(new JobSubmission { RepoUrl = "/nonexistent/repo", Ref = "master", ScriptPath = "pipeline.csx" });
+        var jobId = await Scheduler.EnqueueJobAsync(new JobSubmission { RepoUrl = "/nonexistent/repo", Ref = "master", ScriptPath = "pipeline.csx", Idempotent = true });
         var assignment = (await _worker.SentAsync()).Assignments.Last(a => a.Id == jobId).AssignmentId;
         await _worker.ReportAsync(_worker.Running(jobId, assignment));
         return (jobId, assignment);

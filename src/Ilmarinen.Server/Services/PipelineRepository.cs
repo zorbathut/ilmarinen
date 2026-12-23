@@ -42,6 +42,7 @@ public class PipelineRepository
             Schedule = submission.Schedule,
             MinWorkerPriorityId = minWorkerPriority?.Id,
             PriorityId = priority.Id,
+            Idempotent = submission.Idempotent,
             NotificationPolicy = submission.NotificationPolicy
         };
 
@@ -118,6 +119,10 @@ public class PipelineRepository
         {
             pipeline.PriorityId = (await _priorities.ResolveAsync(PriorityKind.Job, update.Priority)).Id;
         }
+        if (update.Idempotent != null)
+        {
+            pipeline.Idempotent = update.Idempotent.Value;
+        }
         if (update.NotificationPolicy != null)
         {
             pipeline.NotificationPolicy = update.NotificationPolicy.Value;
@@ -167,6 +172,7 @@ public class PipelineRepository
         LastTriggeredAt = pipeline.LastTriggeredAt,
         MinWorkerPriority = pipeline.MinWorkerPriority is { } minimum ? PriorityRepository.ToRef(minimum) : null,
         Priority = PriorityRepository.ToRef(pipeline.Priority ?? throw new InvalidOperationException("Pipeline loaded without its priority")),
+        Idempotent = pipeline.Idempotent,
         NotificationPolicy = pipeline.NotificationPolicy
     };
 }

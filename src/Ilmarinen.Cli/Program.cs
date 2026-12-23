@@ -182,7 +182,8 @@ internal class Commands
         [Option(Description = "Script path")] string script = "pipeline.csx",
         [Option('t', Description = "Git token for HTTPS authentication (or set ILMARINEN_GIT_TOKEN)")] string? token = null,
         [Option("min-worker-priority", Description = "Only run on workers of at least this worker priority, by name; \"any\" for no minimum")] string? minWorkerPriority = null,
-        [Option("priority", Description = "Job priority, by name: higher-priority queued jobs are dispatched first")] string? priority = null)
+        [Option("priority", Description = "Job priority, by name: higher-priority queued jobs are dispatched first")] string? priority = null,
+        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted (default no)")] bool? idempotent = null)
     {
         // Use environment variable as fallback for token
         var gitToken = token ?? Environment.GetEnvironmentVariable("ILMARINEN_GIT_TOKEN");
@@ -199,7 +200,8 @@ internal class Commands
             GitTokenMode = gitToken != null ? GitTokenMode.Explicit : GitTokenMode.None,
             GitToken = gitToken,
             MinWorkerPriority = minWorkerPriority,
-            Priority = priority
+            Priority = priority,
+            Idempotent = idempotent
         };
 
         var response = await http.PostAsJsonAsync($"{server}/api/jobs", submission);
@@ -227,6 +229,7 @@ internal class Commands
         [Option("ref", Description = "Git ref (defaults to the pipeline's own)")] string? gitRef = null,
         [Option("min-worker-priority", Description = "Only run on workers of at least this worker priority, by name; \"any\" for no minimum")] string? minWorkerPriority = null,
         [Option("priority", Description = "Job priority, by name: higher-priority queued jobs are dispatched first")] string? priority = null,
+        [Option("idempotent", Description = "The job's steps can safely run again after having run in part, so it may be punted (default: as the pipeline says; --idempotent=false for no)")] bool? idempotent = null,
         [Option('f', Description = "Stream the job's log until it finishes; " + FollowExitCodes + ". Interrupting cancels the job")] bool follow = false)
     {
         var serverUrl = NormalizeServerUrl(server);
@@ -243,7 +246,8 @@ internal class Commands
         {
             Ref = gitRef,
             MinWorkerPriority = minWorkerPriority,
-            Priority = priority
+            Priority = priority,
+            Idempotent = idempotent
         };
 
         var response = await http.PostAsJsonAsync($"{serverUrl}/api/pipelines/{pipelineId}/trigger", trigger);
@@ -562,6 +566,9 @@ internal class Commands
                 case PuntStatus.WouldComeBack:
                     Console.Error.WriteLine($"Not punted: nothing else would take job {id}, so it would come straight back to {answer.Forecast?.WorkerName ?? worker}. A punt rarely fixes that; pass --anyway to punt it all the same.");
                     return 1;
+                case PuntStatus.NotIdempotent:
+                    Console.Error.WriteLine($"Not punted: job {id} isn't marked idempotent, so its steps may not be safe to run twice.");
+                    return 1;
                 case PuntStatus.Stale:
                     Console.Error.WriteLine($"Not punted: the run of job {id} that started at {startedAt:u} has already ended.");
                     return 1;
@@ -618,6 +625,7 @@ internal class Commands
         Console.WriteLine($"Worker:     {job.WorkerId?.ToString() ?? "(none)"}");
         Console.WriteLine($"Min worker: {job.MinWorkerPriority?.Name ?? "any"} priority");
         Console.WriteLine($"Priority:   {job.Priority.Name} (job)");
+        Console.WriteLine($"Idempotent: {(job.Idempotent ? "yes" : "no")}");
         Console.WriteLine($"Created:    {job.CreatedAt:u}");
         if (job.StartedAt.HasValue)
             Console.WriteLine($"Started:    {job.StartedAt:u}");

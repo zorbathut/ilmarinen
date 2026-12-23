@@ -14,6 +14,8 @@ public record PipelineSubmission
     public string? MinWorkerPriority { get; init; }
     /// <summary>A job priority's name; null for the default one.</summary>
     public string? Priority { get; init; }
+    /// <summary>Whether its jobs are idempotent (<see cref="JobSubmission.Idempotent"/>), unless a submission says otherwise.</summary>
+    public bool Idempotent { get; init; }
     [EnumDataType(typeof(NotificationPolicy))]
     public NotificationPolicy NotificationPolicy { get; init; }
 }

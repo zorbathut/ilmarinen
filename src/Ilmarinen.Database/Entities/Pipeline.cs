@@ -18,6 +18,10 @@ public class Pipeline
     public Priority? MinWorkerPriority { get; set; }
     public required Guid PriorityId { get; set; }
     public Priority? Priority { get; set; }
+
+    // What its jobs are unless their submission says otherwise (Job.Idempotent).
+    public bool Idempotent { get; set; }
+
     public NotificationPolicy NotificationPolicy { get; set; }
 
     public Repository? Repository { get; set; }

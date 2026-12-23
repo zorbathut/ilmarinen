@@ -12,6 +12,10 @@
         {
             <button class="btn btn-punt" disabled title="Its worker is stopping this run; the job goes back in the queue once it has">Punting…</button>
         }
+        else if (!Idempotent)
+        {
+            <button class="btn btn-punt" disabled title="This job isn't marked idempotent: its steps may not be safe to run twice, so it can't be punted">Punt</button>
+        }
         else if (forecast == null)
         {
             <button class="btn btn-punt" disabled="@busy" @onclick="AskAsync"
@@ -57,6 +61,9 @@
 
     [Parameter, EditorRequired]
     public bool PuntRequested { get; set; }
+
+    [Parameter, EditorRequired]
+    public bool Idempotent { get; set; }
 
     private PuntForecastInfo? forecast;
     private DateTime? forecastFor;
@@ -117,6 +124,10 @@
                 case PuntStatus.Stale:
                     forecast = null;
                     message = "That run has already ended.";
+                    break;
+                case PuntStatus.NotIdempotent:
+                    forecast = null;
+                    message = "The job isn't marked idempotent, so it can't be punted.";
                     break;
                 default:
                     forecast = null;

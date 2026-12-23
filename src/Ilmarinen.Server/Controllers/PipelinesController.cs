@@ -78,7 +78,8 @@ public class PipelinesController : ControllerBase
             Ref = trigger?.Ref,
             GitTokenMode = GitTokenMode.Inherit,
             MinWorkerPriority = trigger?.MinWorkerPriority,
-            Priority = trigger?.Priority
+            Priority = trigger?.Priority,
+            Idempotent = trigger?.Idempotent
         };
 
         var jobId = await _scheduler.EnqueueJobAsync(submission);

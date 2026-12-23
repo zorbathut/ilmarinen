@@ -88,6 +88,9 @@
                     <span class="detail-value">@job.Priority.Name</span>
                 }
 
+                <span class="detail-label" title="@IdempotentHelp.Text">Idempotent</span>
+                <span class="detail-value">@(job.Idempotent ? "Yes" : "No")</span>
+
                 @if (job.DiskUse is { } disk)
                 {
                     <span class="detail-label">Workspace</span>
@@ -139,7 +142,7 @@
                 {
                     <button class="btn btn-danger" @onclick="CancelJob">Cancel Job</button>
                 }
-                <PuntButton JobId="job.Id" Status="job.Status" StartedAt="job.StartedAt" PuntRequested="job.PuntRequested" />
+                <PuntButton JobId="job.Id" Status="job.Status" StartedAt="job.StartedAt" PuntRequested="job.PuntRequested" Idempotent="job.Idempotent" />
                 @if (job.Status is JobStatus.Failed or JobStatus.Cancelled)
                 {
                     @if (job.CanRetry)

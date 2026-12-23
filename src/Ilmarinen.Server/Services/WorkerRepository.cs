@@ -568,7 +568,7 @@ public class WorkerRepository
 
         var currentRuns = await db.Jobs
             .Where(j => j.WorkerId == id && j.Status == JobStatus.Running)
-            .Select(j => new CurrentRun(j.Id, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId))
+            .Select(j => new CurrentRun(j.Id, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId, j.Idempotent))
             .ToListAsync();
 
         var gate = _gates.Of(w.Id, SettingsOf(w), _time.GetUtcNow());
@@ -656,7 +656,7 @@ public class WorkerRepository
         // Get all currently running jobs to derive CurrentJobs
         var runningJobs = await db.Jobs
             .Where(j => j.Status == JobStatus.Running && j.WorkerId != null)
-            .Select(j => new { j.WorkerId, Run = new CurrentRun(j.Id, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId) })
+            .Select(j => new { j.WorkerId, Run = new CurrentRun(j.Id, j.StartedAt, j.PuntAssignmentId != null && j.PuntAssignmentId == j.AssignmentId, j.Idempotent) })
             .ToListAsync();
 
         var workerToJobs = runningJobs.ToLookup(j => j.WorkerId!.Value, j => j.Run);
@@ -709,8 +709,8 @@ public class WorkerRepository
 /// <summary>Whether a worker can be handed a job now, and whether the job should say to take it although someone may be using its machine (its mode says so).</summary>
 public record WorkerReadyCheck(bool Ready, bool TakeWhileInUse);
 
-/// <summary>A job a worker is running: when the run started, and whether it is being punted.</summary>
-public record CurrentRun(Guid JobId, DateTime? StartedAt, bool PuntRequested);
+/// <summary>A job a worker is running: when the run started, whether it is being punted, and whether it could be (the job is idempotent).</summary>
+public record CurrentRun(Guid JobId, DateTime? StartedAt, bool PuntRequested, bool Idempotent);
 
 /// <summary>An available worker, with the rank of its priority.</summary>
 public record AvailableWorker(Guid WorkerId, int Rank);

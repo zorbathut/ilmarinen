@@ -26,6 +26,8 @@ public record JobInfo
     /// <summary>Null when any worker may run the job.</summary>
     public PriorityRef? MinWorkerPriority { get; init; }
     public required PriorityRef Priority { get; init; }
+    /// <summary>The server may stop its run and queue it again (<see cref="Requests.JobSubmission.Idempotent"/>); a job that isn't can't be punted.</summary>
+    public bool Idempotent { get; init; }
     public bool CanRetry { get; init; }
     public string? RetryBlockedReason { get; init; }
 

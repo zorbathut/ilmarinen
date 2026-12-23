@@ -59,7 +59,7 @@
             WorkerMode.Paused => "Send this worker no new jobs; what it is running carries on",
             WorkerMode.Normal => "Send this worker jobs, but not while someone is using its machine",
             WorkerMode.EvenWhileInUse => "Send this worker jobs even while someone is using its machine (only a worker watching for people, with the in-use overlay, ever holds back for that)",
-            WorkerMode.PuntWhileInUse => "Send this worker jobs, but not while someone is using its machine, and punt the one it is running back into the queue the moment someone does",
+            WorkerMode.PuntWhileInUse => "Send this worker jobs, but not while someone is using its machine, and punt the one it is running back into the queue the moment someone does, if it is idempotent",
             _ => mode.ToString()
         };
     }

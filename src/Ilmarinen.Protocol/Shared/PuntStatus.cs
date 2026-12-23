@@ -16,5 +16,8 @@ public enum PuntStatus
     Stale = 3,
 
     /// <summary>It would come straight back to the same worker, and the request didn't say to punt anyway.</summary>
-    WouldComeBack = 4
+    WouldComeBack = 4,
+
+    /// <summary>The job isn't marked idempotent, so its run is never stopped to be run again; saying to punt anyway doesn't change that.</summary>
+    NotIdempotent = 5
 }

@@ -384,6 +384,7 @@ public class PuntTests
     {
         return Scheduler.EnqueueJobAsync(new JobSubmission
         {
+            Idempotent = true,
             RepoUrl = "/nonexistent/repo",
             Ref = "master",
             ScriptPath = "pipeline.csx"

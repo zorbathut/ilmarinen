@@ -1,6 +1,6 @@
 # Ilmarinen tray
 
-A tray icon for a desktop that is also an Ilmarinen worker. It shows whether the worker is running a job, and has a menu item to punt the job. Punting stops the run and puts the job back in the queue, as `ilmarinen punt` does.
+A tray icon for a desktop that is also an Ilmarinen worker. It shows whether the worker is running a job, and has a menu item to punt the job, if it is marked idempotent. Punting stops the run and puts the job back in the queue, as `ilmarinen punt` does.
 
 It talks to the server's public REST API (the port the web UI is on), not to the worker, so the desktop must be able to reach that port. It polls every 5 seconds.
 

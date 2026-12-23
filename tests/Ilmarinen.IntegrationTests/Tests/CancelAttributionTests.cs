@@ -171,6 +171,7 @@ public class CancelAttributionTests
     {
         return _fixture.Services.GetRequiredService<JobScheduler>().EnqueueJobAsync(new JobSubmission
         {
+            Idempotent = true,
             RepoUrl = "/nonexistent/repo",
             Ref = "master",
             ScriptPath = "pipeline.csx"

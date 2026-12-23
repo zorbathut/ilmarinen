@@ -102,7 +102,7 @@ public class TrayTests
 
     private static JobSubmission Submission()
     {
-        return new JobSubmission { RepoUrl = "/nonexistent/repo", Ref = "master", ScriptPath = "pipeline.csx" };
+        return new JobSubmission { RepoUrl = "/nonexistent/repo", Ref = "master", ScriptPath = "pipeline.csx", Idempotent = true };
     }
 
     private async Task<Guid> StartAsync(DirectedWorker worker)

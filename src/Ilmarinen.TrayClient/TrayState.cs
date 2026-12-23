@@ -46,7 +46,7 @@ public class TrayState
     {
         return _readings
             .SelectMany(r => r.Runs)
-            .Where(j => !j.PuntRequested)
+            .Where(j => !j.PuntRequested && j.Idempotent)
             .Select(RunKey.Of)
             .Where(k => !_forecasts.TryGetValue(k, out var f) || now - f.At >= ForecastInterval)
             .ToList();
@@ -74,6 +74,9 @@ public class TrayState
             case PuntStatus.Requested:
             case PuntStatus.AlreadyRequested:
                 _refused.Remove(run);
+                break;
+            case PuntStatus.NotIdempotent:
+                _notices[run] = "Not punted: the job isn't marked idempotent";
                 break;
             default:
                 // Stale, NotRunning or gone: the run ended before the click reached the server. Expected, but the person who clicked should know nothing was punted.
@@ -116,6 +119,10 @@ public class TrayState
 
     private TrayItem PuntItem(JobInfo job, RunKey run)
     {
+        if (!job.Idempotent)
+        {
+            return new TrayPuntItem("Can't be punted: not marked idempotent", false, run, false);
+        }
         if (job.PuntRequested)
         {
             return new TrayPuntItem("Punting: the worker is stopping the run", false, run, false);

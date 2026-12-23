@@ -28,7 +28,7 @@ public class WorkerBadgeTests
             Hold = hold,
             IsWaking = waking,
             WakeFailedAt = wakeFailedAt,
-            CurrentRuns = busy ? [new CurrentRun(Guid.NewGuid(), DateTime.UtcNow, PuntRequested: false)] : [],
+            CurrentRuns = busy ? [new CurrentRun(Guid.NewGuid(), DateTime.UtcNow, PuntRequested: false, Idempotent: true)] : [],
             NoRoom = noRoom ? new NoRoomWorker(2, new DiskGap(30L << 30, 14L << 30), 300L << 30) : null
         };
     }

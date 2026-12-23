@@ -81,6 +81,9 @@
                     </select>
                 </span>
 
+                <span class="detail-label" title="@IdempotentHelp.Text">Idempotent</span>
+                <span class="detail-value"><input type="checkbox" @bind="editIdempotent" title="@IdempotentHelp.Text" /></span>
+
                 <span class="detail-label">Notifications</span>
                 <span class="detail-value">
                     <select @bind="editNotificationPolicy">
@@ -148,6 +151,9 @@
                     <span class="detail-label">Job Priority</span>
                     <span class="detail-value">@pipeline.Priority.Name</span>
 
+                    <span class="detail-label" title="@IdempotentHelp.Text">Idempotent</span>
+                    <span class="detail-value">@(pipeline.Idempotent ? "Yes" : "No")</span>
+
                     <span class="detail-label">Notifications</span>
                     <span class="detail-value">@pipeline.NotificationPolicy</span>
 
@@ -197,6 +203,14 @@
                     }
                 </select>
             </div>
+            <div>
+                <label title="@IdempotentHelp.Text">Idempotent</label>
+                <select @bind="triggerIdempotent">
+                    <option value="">Pipeline default (@(pipeline.Idempotent ? "yes" : "no"))</option>
+                    <option value="true">Yes</option>
+                    <option value="false">No</option>
+                </select>
+            </div>
             <button class="btn" @onclick="TriggerRun" disabled="@triggering">
                 @(triggering ? "Triggering..." : "Run")
             </button>
@@ -235,6 +249,7 @@ else
     private IReadOnlyList<Ilmarinen.Database.Entities.Priority> jobPriorities = [];
     private string triggerMinWorkerPriority = "";
     private string triggerPriority = "";
+    private string triggerIdempotent = "";
     private string? triggerError;
     private bool loading = true;
     private bool triggering;
@@ -252,6 +267,7 @@ else
     private bool clearingSchedule;
     private string editMinWorkerPriority = PriorityNames.AnyWorker;
     private string editPriority = "";
+    private bool editIdempotent;
     private NotificationPolicy editNotificationPolicy;
 
     protected override async Task OnInitializedAsync()
@@ -316,7 +332,8 @@ else
                 Ref = string.IsNullOrWhiteSpace(refOverride) ? null : refOverride.Trim(),
                 GitTokenMode = Ilmarinen.Protocol.GitTokenMode.Inherit,
                 MinWorkerPriority = triggerMinWorkerPriority == "" ? null : triggerMinWorkerPriority,
-                Priority = triggerPriority == "" ? null : triggerPriority
+                Priority = triggerPriority == "" ? null : triggerPriority,
+                Idempotent = triggerIdempotent == "" ? null : triggerIdempotent == "true"
             };
 
             var jobId = await Scheduler.EnqueueJobAsync(submission);
@@ -346,6 +363,7 @@ else
         clearingSchedule = false;
         editMinWorkerPriority = pipeline.MinWorkerPriority?.Name ?? PriorityNames.AnyWorker;
         editPriority = pipeline.Priority.Name;
+        editIdempotent = pipeline.Idempotent;
         editNotificationPolicy = pipeline.NotificationPolicy;
         editError = null;
         editing = true;
@@ -379,6 +397,7 @@ else
                 Schedule = clearingSchedule ? null : ConvertScheduleToUtc(editSchedule),
                 MinWorkerPriority = editMinWorkerPriority != (pipeline.MinWorkerPriority?.Name ?? PriorityNames.AnyWorker) ? editMinWorkerPriority : null,
                 Priority = editPriority != pipeline.Priority.Name ? editPriority : null,
+                Idempotent = editIdempotent != pipeline.Idempotent ? editIdempotent : null,
                 NotificationPolicy = editNotificationPolicy != pipeline.NotificationPolicy ? editNotificationPolicy : null
             };
 

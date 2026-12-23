@@ -18,5 +18,6 @@ public record PipelineInfo
     /// <summary>Null when any worker may run the pipeline's jobs.</summary>
     public PriorityRef? MinWorkerPriority { get; init; }
     public required PriorityRef Priority { get; init; }
+    public bool Idempotent { get; init; }
     public NotificationPolicy NotificationPolicy { get; init; }
 }

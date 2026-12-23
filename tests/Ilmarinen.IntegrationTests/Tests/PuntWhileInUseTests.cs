@@ -40,6 +40,7 @@ public class PuntWhileInUseTests
     {
         return new JobSubmission
         {
+            Idempotent = true,
             RepoUrl = "https://example.invalid/repo.git",
             Ref = "master",
             ScriptPath = "pipeline.csx",

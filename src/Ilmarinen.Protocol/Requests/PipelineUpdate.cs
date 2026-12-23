@@ -19,6 +19,9 @@ public record PipelineUpdate
     /// <summary>A job priority's name; null leaves it as it is.</summary>
     public string? Priority { get; init; }
 
+    /// <summary>As in <see cref="PipelineSubmission.Idempotent"/>, for jobs submitted from now on; null leaves it as it is.</summary>
+    public bool? Idempotent { get; init; }
+
     [EnumDataType(typeof(NotificationPolicy))]
     public NotificationPolicy? NotificationPolicy { get; init; }
 }
