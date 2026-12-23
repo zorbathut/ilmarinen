@@ -70,14 +70,15 @@ public sealed class DirectedWorker
 
     /// <summary>Handshakes on a new connection, the next in this process's count.</summary>
     /// <param name="workspaces">The persistent workspaces the worker says it holds.</param>
+    /// <param name="mirrors">The git mirrors it says it holds; null as from a worker too old to say.</param>
     /// <param name="protocolVersion">The worker protocol version it speaks: an older one, to see what the server does for older workers.</param>
-    public Task<SessionAnswer> ConnectAsync(string connectionId, string? bundleHash = null, IReadOnlyList<WorkspaceInfo>? workspaces = null, int protocolVersion = WorkerProtocol.Version)
+    public Task<SessionAnswer> ConnectAsync(string connectionId, string? bundleHash = null, IReadOnlyList<WorkspaceInfo>? workspaces = null, IReadOnlyList<MirrorInfo>? mirrors = null, int protocolVersion = WorkerProtocol.Version)
     {
-        return ConnectAsCounterAsync(connectionId, ++_counter, bundleHash, workspaces, protocolVersion);
+        return ConnectAsCounterAsync(connectionId, ++_counter, bundleHash, workspaces, mirrors, protocolVersion);
     }
 
     /// <summary>Handshakes on a connection with a chosen counter: a late handshake from an earlier connection, say.</summary>
-    public async Task<SessionAnswer> ConnectAsCounterAsync(string connectionId, long counter, string? bundleHash = null, IReadOnlyList<WorkspaceInfo>? workspaces = null, int protocolVersion = WorkerProtocol.Version)
+    public async Task<SessionAnswer> ConnectAsCounterAsync(string connectionId, long counter, string? bundleHash = null, IReadOnlyList<WorkspaceInfo>? workspaces = null, IReadOnlyList<MirrorInfo>? mirrors = null, int protocolVersion = WorkerProtocol.Version)
     {
         ConnectionId = connectionId;
         Hub = _fixture.CreateHub(connectionId);
@@ -95,7 +96,7 @@ public sealed class DirectedWorker
 
         using var key = new WorkerConfig { WorkerKey = _key, ServerUrl = "unused" }.GetWorkerPrivateKey();
         var signature = key.SignData(HandshakeChallenge.Build(WorkerId, InstanceId, counter, nonce, challenge.Nonce), HashAlgorithmName.SHA256);
-        return await Hub.Authenticate(new WorkerAuthenticate { Signature = signature, Workspaces = workspaces });
+        return await Hub.Authenticate(new WorkerAuthenticate { Signature = signature, Workspaces = workspaces, Mirrors = mirrors });
     }
 
     public Task<ResumeResponse> ResumeAsync(WorkerState state, params JobOutcome[] outcomes)

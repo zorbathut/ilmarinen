@@ -237,6 +237,7 @@ public class WorkerService : BackgroundService
             connection.On<JobAssignment>(nameof(IWorkerClient.AssignJob), assignment => Post(session, "AssignJob", () => OnJobAssignedAsync(session, assignment)));
             connection.On<string>(nameof(IWorkerClient.CancelJob), jobId => Post(session, "CancelJob", () => OnCancelJobAsync(session, jobId)));
             connection.On<string>(nameof(IWorkerClient.DeleteWorkspace), name => Post(session, "DeleteWorkspace", () => OnDeleteWorkspace(session, name)));
+            connection.On<string>(nameof(IWorkerClient.DeleteMirror), id => Post(session, "DeleteMirror", () => OnDeleteMirror(session, id)));
             connection.On<DockerLeftoverRef>(nameof(IWorkerClient.DeleteDockerLeftover), leftover => Post(session, "DeleteDockerLeftover", () => OnDeleteDockerLeftover(leftover)));
             connection.On<DockerLeftoversBulkDelete>(nameof(IWorkerClient.DeleteDockerLeftovers), request => Post(session, "DeleteDockerLeftovers", () => OnDeleteDockerLeftovers(request)));
             connection.On(nameof(IWorkerClient.RunDiagnostic), () => Post(session, "RunDiagnostic", () => OnDiagnosticRequestedAsync(session, DiagnosticTrigger.Operator)));
@@ -332,7 +333,9 @@ public class WorkerService : BackgroundService
         var answer = await session.Connection.InvokeAsync<SessionAnswer>(nameof(IWorkerHub.Authenticate), new WorkerAuthenticate
         {
             Signature = signature,
-            Workspaces = SafeDiscoverWorkspaces()
+            Workspaces = SafeDiscover("workspaces", _workspaceManager.DiscoverWorkspaces) ?? [],
+            // Never null, which would say this worker is too old to list them
+            Mirrors = SafeDiscover("git mirrors", _workspaceManager.DiscoverMirrors) ?? []
         }, call.Token);
         if (answer != SessionAnswer.Ok)
         {
@@ -663,6 +666,23 @@ public class WorkerService : BackgroundService
         return Task.CompletedTask;
     }
 
+    private Task OnDeleteMirror(HubSession session, string id)
+    {
+        _logger.LogInformation("Received git mirror deletion request: {MirrorId}", id);
+        var result = _workspaceManager.TryDeleteMirror(id, WorkspaceDeletionReason.Asked, job: null);
+        if (session == _session)
+        {
+            Report(s => SendAsync(s, nameof(IWorkerHub.MirrorDeleted), id, result));
+        }
+
+        // Files the mirror shared with a workspace may now be that workspace's alone
+        if (result.Status == DeleteWorkspaceStatus.Success)
+        {
+            _usageRequests.Writer.TryWrite(true);
+        }
+        return Task.CompletedTask;
+    }
+
     /// <summary>Deletes in the background, since a network with members or a big image can take a while and the session's inbox must keep moving; the answer and a fresh report follow.</summary>
     private Task OnDeleteDockerLeftover(DockerLeftoverRef leftover)
     {
@@ -881,13 +901,14 @@ public class WorkerService : BackgroundService
     /// <summary>Records the job's outcome and goes idle in one step under the state lock, reports both, and runs any diagnostic asked for while the job ran.</summary>
     private async Task FinishJobAsync(JobAssignment job, JobStatus status, TimeSpan duration, JobDiskUse diskUse, JobSetup setup, long? freeBytesAtStart)
     {
-        var workspaces = SafeDiscoverWorkspaces();
+        var workspaces = SafeDiscover("workspaces", _workspaceManager.DiscoverWorkspaces) ?? [];
+        var mirrors = SafeDiscover("git mirrors", _workspaceManager.DiscoverMirrors);
         var freeBytesAtEnd = _diskSpace.Read(_config.WorkspacePath)?.FreeBytes;
         await _stateLock.WaitAsync();
         try
         {
             HoldIfStopping();
-            var outcome = _state.FinishJob(status, duration, workspaces, diskUse, setup, freeBytesAtStart, freeBytesAtEnd);
+            var outcome = _state.FinishJob(status, duration, workspaces, mirrors, diskUse, setup, freeBytesAtStart, freeBytesAtEnd);
             _logger.LogInformation("Job {JobId} finished: {Status}", job.Id, status);
             // Ahead of the outcome, which frees the worker for its next job: the server should judge that job by the space this one left.
             ReportDiskSpace();
@@ -1301,16 +1322,17 @@ public class WorkerService : BackgroundService
         }
     }
 
-    private IReadOnlyList<WorkspaceInfo> SafeDiscoverWorkspaces()
+    /// <summary>The listing, or null if it failed, which is logged.</summary>
+    private IReadOnlyList<T>? SafeDiscover<T>(string what, Func<IReadOnlyList<T>> discover)
     {
         try
         {
-            return _workspaceManager.DiscoverWorkspaces();
+            return discover();
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "DiscoverWorkspaces failed; continuing with empty list");
-            return [];
+            _logger.LogWarning(ex, "Listing the {What} failed; continuing without", what);
+            return null;
         }
     }
 

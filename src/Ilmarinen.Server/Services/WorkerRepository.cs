@@ -404,6 +404,15 @@ public class WorkerRepository
         }
     }
 
+    public void SetMirrors(string connectionId, IReadOnlyList<MirrorInfo>? mirrors)
+    {
+        var session = _sessions.ByConnection(connectionId);
+        if (session != null && mirrors != null)
+        {
+            session.Mirrors = mirrors.ToImmutableList();
+        }
+    }
+
     public void SetDiagnostic(Guid workerId, DiagnosticReport report)
     {
         _workerDiagnostics[workerId] = report;
@@ -500,6 +509,15 @@ public class WorkerRepository
         }
     }
 
+    public void RemoveMirror(string connectionId, string mirrorId)
+    {
+        var session = _sessions.ByConnection(connectionId);
+        if (session != null)
+        {
+            ImmutableInterlocked.Update(ref session.Mirrors, list => list?.RemoveAll(m => m.Id == mirrorId));
+        }
+    }
+
     public string? FindConnectionIdByWorkerId(Guid workerId)
     {
         return _sessions.ByWorker(workerId)?.ConnectionId;
@@ -561,6 +579,7 @@ public class WorkerRepository
             IsWaking = session == null && _wakeStatus.IsWaking(w.Id),
             WakeFailedAt = session == null ? _wakeStatus.FailedAt(w.Id) : null,
             Workspaces = WorkspaceView.Join(session?.Workspaces ?? [], usage, session?.State?.Workspace, QueuedDeletes(id).Keys.ToHashSet()),
+            Mirrors = MirrorView.Join(session?.Mirrors, usage),
             MirrorsSizeBytes = usage?.MirrorsSizeBytes,
             UsageMeasured = usage != null,
             DiskSpace = _workerDisk.GetValueOrDefault(id),
@@ -656,6 +675,7 @@ public class WorkerRepository
                 IsWaking = session == null && _wakeStatus.IsWaking(w.Id),
                 WakeFailedAt = session == null ? _wakeStatus.FailedAt(w.Id) : null,
                 Workspaces = WorkspaceView.Join(session?.Workspaces ?? [], usage, session?.State?.Workspace, QueuedDeletes(w.Id).Keys.ToHashSet()),
+                Mirrors = MirrorView.Join(session?.Mirrors, usage),
                 MirrorsSizeBytes = usage?.MirrorsSizeBytes,
                 UsageMeasured = usage != null,
                 DiskSpace = _workerDisk.GetValueOrDefault(w.Id),
@@ -749,6 +769,9 @@ public record WorkerView
     public DateTimeOffset? WakeFailedAt { get; init; }
     public IReadOnlyList<WorkspaceView> Workspaces { get; init; } = [];
 
+    /// <summary>The worker's git mirrors; null when it isn't connected or doesn't list them (before protocol v5), and only their total is known.</summary>
+    public IReadOnlyList<MirrorView>? Mirrors { get; init; }
+
     /// <summary>
     /// Disk space the worker's git mirrors take. Null when not yet measured or unmeasurable.
     /// </summary>
@@ -760,11 +783,11 @@ public record WorkerView
     public bool UsageMeasured { get; init; }
 
     /// <summary>
-    /// A worker with no mirrors yet has nothing to show; one whose mirrors couldn't be measured still shows that.
+    /// Whether there is anything to show of its mirrors. By the list where there is one, since a directory with no mirrors in it takes space too; otherwise by the total, where one that couldn't be measured still shows as that.
     /// </summary>
     public bool ShowsMirrors
     {
-        get { return UsageMeasured && MirrorsSizeBytes != 0; }
+        get { return Mirrors != null ? Mirrors.Count > 0 : UsageMeasured && MirrorsSizeBytes != 0; }
     }
 
     /// <summary>The worker's latest report of free space on its workspace filesystem; null until one arrives. Kept while the worker is away, so it may be stale then.</summary>
@@ -852,6 +875,49 @@ public record WorkspaceView
                 SizeBytes = size,
                 InUse = ws.Name == inUse,
                 DeletePending = deleteQueued.Contains(ws.Name)
+            };
+        }).ToList();
+    }
+}
+
+/// <summary>
+/// A git mirror as the UI shows it: the worker's latest listing joined with its latest disk-usage measurement, like <see cref="WorkspaceView"/>.
+/// </summary>
+public record MirrorView
+{
+    public required string Id { get; init; }
+
+    /// <summary>The repository it is of; null if the mirror doesn't say.</summary>
+    public string? Repository { get; init; }
+    public required DateTimeOffset LastUsed { get; init; }
+
+    /// <summary>
+    /// False until a measurement that covers this mirror has arrived.
+    /// </summary>
+    public bool Measured { get; init; }
+
+    /// <summary>
+    /// Disk space deleting the mirror would free. Null when not measured, or when measuring it failed.
+    /// </summary>
+    public long? SizeBytes { get; init; }
+
+    /// <summary>The part of it that workspaces share, which deleting the mirror doesn't free. Null as <see cref="SizeBytes"/> is.</summary>
+    public long? SharedBytes { get; init; }
+
+    public static IReadOnlyList<MirrorView>? Join(IReadOnlyList<MirrorInfo>? mirrors, WorkspaceUsageReport? usage)
+    {
+        return mirrors?.Select(mirror =>
+        {
+            MirrorSize? size = null;
+            var measured = usage?.MirrorSizes?.TryGetValue(mirror.Id, out size) == true;
+            return new MirrorView
+            {
+                Id = mirror.Id,
+                Repository = mirror.Repository,
+                LastUsed = mirror.LastUsed,
+                Measured = measured,
+                SizeBytes = size?.FreedBytes,
+                SharedBytes = size?.TotalBytes - size?.FreedBytes
             };
         }).ToList();
     }

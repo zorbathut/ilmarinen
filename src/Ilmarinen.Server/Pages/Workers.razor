@@ -52,7 +52,7 @@
 {
     <div class="card" style="margin-top: 1rem;">
         <h2 class="card-title">Workspaces</h2>
-        <WorkspaceTable Workers="workers" StorageKey="workspaces" Defaults="WorkspaceColumns" Delete="target => DeleteWorkspace(target.WorkerId, target.Workspace)" IsDeleting="IsDeleting" />
+        <WorkspaceTable Workers="workers" StorageKey="workspaces" Defaults="WorkspaceColumns" Delete="DeleteAsync" IsDeleting="IsDeleting" />
     </div>
 }
 
@@ -68,7 +68,7 @@
     private IReadOnlyList<PriorityRef> priorityOptions = [];
 
     private IReadOnlyList<WorkerView>? workers;
-    private HashSet<string> deletingWorkspaces = new();
+    private HashSet<StorageTarget> deleting = new();
     private HashSet<Guid> savingPriority = new();
     private HashSet<Guid> savingMode = new();
     private string? actionError;
@@ -185,8 +185,10 @@
         </text>;
     }
 
-    private bool IsDeleting(Guid workerId, string workspace) =>
-        deletingWorkspaces.Contains($"{workerId}:{workspace}");
+    private bool IsDeleting(StorageTarget target)
+    {
+        return deleting.Contains(target);
+    }
 
     private bool IsSavingPriority(Guid workerId) =>
         savingPriority.Contains(workerId);
@@ -287,27 +289,29 @@
         workers = await FetchWorkersAsync();
     }
 
-    private async Task DeleteWorkspace(Guid workerId, string workspace)
+    private async Task DeleteAsync(StorageTarget target)
     {
-        var deleteKey = $"{workerId}:{workspace}";
-        deletingWorkspaces.Add(deleteKey);
+        deleting.Add(target);
         actionError = null;
         StateHasChanged();
 
         try
         {
-            var result = await DeletionService.RequestAsync(workerId, workspace);
-            // InUse is queued until the job ends, which the table shows.
-            if (result.Status is not (DeleteWorkspaceStatus.Success or DeleteWorkspaceStatus.InUse))
+            var result = target.Kind == StorageKind.Mirror
+                ? await DeletionService.RequestMirrorAsync(target.WorkerId, target.Name)
+                : await DeletionService.RequestAsync(target.WorkerId, target.Name);
+            // A workspace in use is queued until the job ends, which the table shows; a mirror in use isn't.
+            var queued = target.Kind == StorageKind.Workspace && result.Status == DeleteWorkspaceStatus.InUse;
+            if (result.Status != DeleteWorkspaceStatus.Success && !queued)
             {
-                actionError = result.Error ?? "Workspace deletion failed.";
+                actionError = result.Error ?? "Deletion failed.";
             }
 
             workers = await FetchWorkersAsync();
         }
         finally
         {
-            deletingWorkspaces.Remove(deleteKey);
+            deleting.Remove(target);
             StateHasChanged();
         }
     }

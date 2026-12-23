@@ -340,8 +340,8 @@ SignalR hub methods:
 - `Authenticate(WorkerAuthenticate)` → `SessionAnswer` - Signature verification, then the connection becomes the worker's session if its epoch allows
 - `Resume(WorkerResume)` → `ResumeResponse` - First call on a session: the worker's state plus unacknowledged outcomes; the server applies them and reconciles running jobs
 - `ReportState(WorkerState)` / `ReportOutcome(JobOutcome)` - State after each change; a job's completion or hand-back, acknowledged by the answer
-- `StreamLogs(LogChunk)`, `StreamMetrics(JobMetricsChunk)`, `ReportCommit`, `ReportDiagnostic`, `ReportWorkspaceUsage`, `WorkspaceDeleted` - Accepted from the current session
-- `RecordWorkspaceDeletion(WorkspaceDeletionRecord)` - A workspace the worker deleted and why, for the history; buffered and re-sent like logs, so it can arrive late, and twice
+- `StreamLogs(LogChunk)`, `StreamMetrics(JobMetricsChunk)`, `ReportCommit`, `ReportDiagnostic`, `ReportWorkspaceUsage`, `WorkspaceDeleted`, `MirrorDeleted` - Accepted from the current session
+- `RecordWorkspaceDeletion(WorkspaceDeletionRecord)` - A workspace or git mirror the worker deleted and why, for the history; buffered and re-sent like logs, so it can arrive late, and twice
 - `Heartbeat()` → `SessionAnswer` - How a superseded or dead connection is noticed
 
 The hub's methods are declared in `IWorkerHub`, the server's calls to a worker in `IWorkerClient`, and the worker's plain-HTTP calls beside the hub (an artifact upload) in `IWorkerHttp`, all in `Ilmarinen.Protocol`. Together they are the worker protocol: an endpoint under `/hub/workers/` belongs in `IWorkerHttp`, and a hub method in `IWorkerHub` (`WorkerHubContractTests` checks that).

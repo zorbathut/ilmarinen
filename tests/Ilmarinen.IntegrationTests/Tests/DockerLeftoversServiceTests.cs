@@ -243,6 +243,11 @@ public class DockerLeftoversServiceTests
             throw new NotSupportedException();
         }
 
+        public Task DeleteMirror(string mirrorId)
+        {
+            throw new NotSupportedException();
+        }
+
         public Task DeleteWorkspace(string workspaceName)
         {
             throw new NotSupportedException();

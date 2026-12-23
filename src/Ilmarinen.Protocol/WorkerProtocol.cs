@@ -16,7 +16,7 @@ namespace Ilmarinen.Protocol;
 /// </summary>
 public static class WorkerProtocol
 {
-    public const int Version = 4;
+    public const int Version = 5;
     public const int MinSupportedVersion = 1;
 
     /// <summary>The hashes of versions that have shipped, so their recorded shapes can't be amended after the fact. Every supported version below the current one must be sealed; the current one is sealed once it ships.</summary>
@@ -24,7 +24,8 @@ public static class WorkerProtocol
     {
         [1] = "7042CD2E0F42",
         [2] = "560C9A7BA384",
-        [3] = "1197C0CE36A3"
+        [3] = "1197C0CE36A3",
+        [4] = "6E2C8B4D5FC4"
     };
 
     public static string ShapeText { get; } = WorkerShape.Describe(typeof(IWorkerHub), typeof(IWorkerClient), typeof(IWorkerHttp));

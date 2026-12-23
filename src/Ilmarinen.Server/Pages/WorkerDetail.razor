@@ -49,7 +49,7 @@
                 <span> · keeps @DisplayFormat.Size(worker.MinFreeBytes) free@(worker.MinFreeSource == WorkerFloorSource.Default ? " (default)" : "")</span>
                 @if (worker.OtherUseBytes is { } other)
                 {
-                    <span title="Space in use that isn't workspaces or git mirrors: the host's own files and, for a containerized worker, usually Docker's images and build cache. Deleting workspaces can't free it."> · other use @DisplayFormat.Size(other)</span>
+                    <span title="Space in use that isn't workspaces or git mirrors: the host's own files and, for a containerized worker, usually Docker's images and build cache. Deleting those can't free it."> · other use @DisplayFormat.Size(other)</span>
                 }
                 @if (WorkerBadge.GetStatusDetail(worker) is { } blocked)
                 {
@@ -185,7 +185,7 @@
         @if (worker.Workspaces.Count > 0 || worker.ShowsMirrors)
         {
             <WorkspaceTable Workers="[worker]" StorageKey="worker-workspaces" Defaults="WorkspaceColumns" Exclude="WorkerOwnColumns"
-                            Delete="target => DeleteWorkspace(target.Workspace)" IsDeleting="(_, workspace) => IsDeleting(workspace)" />
+                            Delete="DeleteAsync" IsDeleting="IsDeleting" />
         }
         else
         {
@@ -302,7 +302,7 @@ else
     private static readonly IReadOnlyCollection<string> WorkerOwnColumns = ["worker"];
     private static readonly IReadOnlyList<string> WorkspaceColumns = ["workspace", "path", "size", "last-used", "delete"];
     private bool loading = true;
-    private HashSet<string> deletingWorkspaces = new();
+    private HashSet<StorageTarget> deleting = new();
     private string? deleteError;
     private string? diagnosticError;
     private bool savingMode;
@@ -675,34 +675,34 @@ else
         }
     }
 
-    private bool IsDeleting(string workspace) =>
-        deletingWorkspaces.Contains(workspace);
-
-    private async Task DeleteWorkspace(string workspace)
+    private bool IsDeleting(StorageTarget target)
     {
-        deletingWorkspaces.Add(workspace);
+        return deleting.Contains(target);
+    }
+
+    private async Task DeleteAsync(StorageTarget target)
+    {
+        deleting.Add(target);
         deleteError = null;
         StateHasChanged();
 
         try
         {
-            if (!Guid.TryParse(Id, out var workerId))
+            var result = target.Kind == StorageKind.Mirror
+                ? await DeletionService.RequestMirrorAsync(target.WorkerId, target.Name)
+                : await DeletionService.RequestAsync(target.WorkerId, target.Name);
+            // A workspace in use is queued until the job ends, which the table shows; a mirror in use isn't.
+            var queued = target.Kind == StorageKind.Workspace && result.Status == DeleteWorkspaceStatus.InUse;
+            if (result.Status != DeleteWorkspaceStatus.Success && !queued)
             {
-                return;
+                deleteError = result.Error ?? "Deletion failed.";
             }
 
-            var result = await DeletionService.RequestAsync(workerId, workspace);
-            // InUse is queued until the job ends, which the table shows.
-            if (result.Status is not (DeleteWorkspaceStatus.Success or DeleteWorkspaceStatus.InUse))
-            {
-                deleteError = result.Error ?? "Workspace deletion failed.";
-            }
-
-            await RefreshAsync(workerId);
+            await RefreshAsync(target.WorkerId);
         }
         finally
         {
-            deletingWorkspaces.Remove(workspace);
+            deleting.Remove(target);
             StateHasChanged();
         }
     }

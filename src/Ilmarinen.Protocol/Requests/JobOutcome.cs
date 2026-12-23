@@ -19,6 +19,9 @@ public record JobOutcome
     public TimeSpan Duration { get; init; }
     public IReadOnlyList<WorkspaceInfo>? Workspaces { get; init; }
 
+    /// <summary>The git mirrors the worker keeps, as in <see cref="WorkerAuthenticate.Mirrors"/>; set for Completed, unless listing them failed.</summary>
+    public IReadOnlyList<MirrorInfo>? Mirrors { get; init; }
+
     /// <summary>What the run worked in and the disk it took; set for Completed.</summary>
     public JobDiskUse? DiskUse { get; init; }
 

@@ -103,7 +103,7 @@ internal sealed class WorkerProtocolState
     }
 
     /// <summary>Records how the running job went and goes idle, as one step: there is never a moment when the worker is idle with the job's outcome unrecorded.</summary>
-    public JobOutcome FinishJob(JobStatus status, TimeSpan duration, IReadOnlyList<WorkspaceInfo> workspaces, JobDiskUse diskUse, JobSetup setup, long? freeBytesAtStart, long? freeBytesAtEnd)
+    public JobOutcome FinishJob(JobStatus status, TimeSpan duration, IReadOnlyList<WorkspaceInfo> workspaces, IReadOnlyList<MirrorInfo>? mirrors, JobDiskUse diskUse, JobSetup setup, long? freeBytesAtStart, long? freeBytesAtEnd)
     {
         if (Activity != WorkerActivity.RunningJob || Job == null)
         {
@@ -118,6 +118,7 @@ internal sealed class WorkerProtocolState
             Status = status,
             Duration = duration,
             Workspaces = workspaces,
+            Mirrors = mirrors,
             DiskUse = diskUse,
             Setup = setup,
             FreeBytesAtStart = freeBytesAtStart,

@@ -97,6 +97,11 @@ public class WorkerMessengerTests
         public string? FailOn { get; set; }
         public TaskCompletionSource FirstReceived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public Task DeleteMirror(string mirrorId)
+        {
+            throw new NotSupportedException();
+        }
+
         public async Task DeleteWorkspace(string workspaceName)
         {
             Received.Enqueue(workspaceName);

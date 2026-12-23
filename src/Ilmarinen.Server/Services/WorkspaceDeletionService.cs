@@ -3,18 +3,23 @@ using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Threading;
 using System;
 
 namespace Ilmarinen.Server.Services;
 
+/// <summary>Deletes of workspaces and git mirrors that someone asked for.</summary>
 public class WorkspaceDeletionService
 {
+    /// <summary>A request awaiting its worker's answer. A mirror's id could also be a workspace's name, so it says which.</summary>
+    private sealed record PendingKey(string ConnectionId, bool Mirror, string Name);
+
     /// <summary>How long a request waits for the worker's answer.</summary>
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
 
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<DeleteWorkspaceResult>> _pending = new();
+    private readonly ConcurrentDictionary<PendingKey, TaskCompletionSource<DeleteWorkspaceResult>> _pending = new();
     private readonly WorkerRepository _workers;
     private readonly WorkerMessenger _messenger;
     private readonly WorkerSessions _sessions;
@@ -44,7 +49,7 @@ public class WorkspaceDeletionService
             return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.NotFound, Error = "Worker not found or not connected." };
         }
 
-        var key = CreatePending(connectionId, name);
+        var key = CreatePending(new PendingKey(connectionId, Mirror: false, name));
         _messenger.Send(connectionId, $"deletion of workspace {name}", client => client.DeleteWorkspace(name));
         var result = await WaitForResultAsync(key, AnswerTimeout);
         if (result.Status == DeleteWorkspaceStatus.InUse)
@@ -56,6 +61,30 @@ public class WorkspaceDeletionService
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// Asks a worker to delete one of the git mirrors it listed and waits for its answer. Any other id, or a worker that isn't connected, is NotFound without asking; a worker that doesn't list its mirrors is an Error. InUse means a job is fetching into the mirror or checking out from it. That ends once its checkout is ready, long before its hold on its workspace, so the delete isn't queued: ask again.
+    /// </summary>
+    public async Task<DeleteWorkspaceResult> RequestMirrorAsync(Guid workerId, string mirrorId)
+    {
+        if (_sessions.ByWorker(workerId) is not { } session)
+        {
+            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.NotFound, Error = "Worker not found or not connected." };
+        }
+        if (session.Mirrors is not { } mirrors)
+        {
+            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Error, Error = "The worker is too old to delete git mirrors one by one; update it first." };
+        }
+        if (!mirrors.Any(m => m.Id == mirrorId))
+        {
+            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.NotFound, Error = "The worker has no such git mirror." };
+        }
+
+        var key = CreatePending(new PendingKey(session.ConnectionId, Mirror: true, mirrorId));
+        _messenger.Send(session.ConnectionId, $"deletion of git mirror {mirrorId}", client => client.DeleteMirror(mirrorId));
+        var result = await WaitForResultAsync(key, AnswerTimeout);
+        return result.Status == DeleteWorkspaceStatus.InUse ? result with { Error = "A job is fetching or checking out from this git mirror; try again once its pipeline has started." } : result;
     }
 
     /// <summary>
@@ -100,17 +129,14 @@ public class WorkspaceDeletionService
         }
     }
 
-    private static string MakeKey(string connectionId, string name) => $"{connectionId}:{name}";
-
-    private string CreatePending(string connectionId, string name)
+    private PendingKey CreatePending(PendingKey key)
     {
-        var key = MakeKey(connectionId, name);
         var tcs = new TaskCompletionSource<DeleteWorkspaceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[key] = tcs;
         return key;
     }
 
-    private async Task<DeleteWorkspaceResult> WaitForResultAsync(string key, TimeSpan timeout)
+    private async Task<DeleteWorkspaceResult> WaitForResultAsync(PendingKey key, TimeSpan timeout)
     {
         if (!_pending.TryGetValue(key, out var tcs))
             return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Error, Error = "No pending deletion." };
@@ -133,7 +159,16 @@ public class WorkspaceDeletionService
 
     public void Complete(string connectionId, string name, DeleteWorkspaceResult result)
     {
-        var key = MakeKey(connectionId, name);
+        Complete(new PendingKey(connectionId, Mirror: false, name), result);
+    }
+
+    public void CompleteMirror(string connectionId, string mirrorId, DeleteWorkspaceResult result)
+    {
+        Complete(new PendingKey(connectionId, Mirror: true, mirrorId), result);
+    }
+
+    private void Complete(PendingKey key, DeleteWorkspaceResult result)
+    {
         if (_pending.TryRemove(key, out var tcs))
         {
             tcs.TrySetResult(result);

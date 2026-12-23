@@ -1,9 +1,9 @@
 @using Ilmarinen.Server.Services
 
-<DataTable Items="rows" Columns="columns" StorageKey="@StorageKey" RowKey="row => (row.Worker.Id, row.Workspace?.Name ?? MirrorsRowKey)" Exclude="Exclude" />
+<DataTable Items="rows" Columns="columns" StorageKey="@StorageKey" RowKey="row => (row.Worker.Id, row.Workspace?.Name, row.Mirror?.Id)" Exclude="Exclude" />
 
 @code {
-    /// <summary>The workers whose workspaces to list; each worker's git mirrors list as a row of their own.</summary>
+    /// <summary>The workers whose workspaces to list; each worker's git mirrors list too, one by one, or as a single row when only their total is known.</summary>
     [Parameter, EditorRequired]
     public IReadOnlyList<WorkerView> Workers { get; set; } = [];
 
@@ -18,16 +18,29 @@
     public IReadOnlyCollection<string>? Exclude { get; set; }
 
     [Parameter, EditorRequired]
-    public EventCallback<(Guid WorkerId, string Workspace)> Delete { get; set; }
+    public EventCallback<StorageTarget> Delete { get; set; }
 
     [Parameter, EditorRequired]
-    public Func<Guid, string, bool> IsDeleting { get; set; } = default!;
+    public Func<StorageTarget, bool> IsDeleting { get; set; } = default!;
 
-    /// <summary>A row: one of a worker's workspaces, or with no workspace, its git mirrors.</summary>
-    private sealed record Row(WorkerView Worker, WorkspaceView? Workspace);
+    /// <summary>A row: one of a worker's workspaces or one of its git mirrors, or with neither, all its mirrors together.</summary>
+    private sealed record Row(WorkerView Worker, WorkspaceView? Workspace, MirrorView? Mirror)
+    {
+        public long? SizeBytes
+        {
+            get { return Workspace != null ? Workspace.SizeBytes : Mirror != null ? Mirror.SizeBytes : Worker.MirrorsSizeBytes; }
+        }
 
-    /// <summary>Workspace names never start with a dot, so this can't collide with one.</summary>
-    private const string MirrorsRowKey = ".mirrors";
+        public bool Measured
+        {
+            get { return Workspace?.Measured ?? Mirror?.Measured ?? true; }
+        }
+
+        public DateTimeOffset? LastUsed
+        {
+            get { return Workspace?.LastUsed ?? Mirror?.LastUsed; }
+        }
+    }
 
     private IReadOnlyList<TableColumn<Row>> columns = [];
     private IReadOnlyList<Row> rows = [];
@@ -37,10 +50,10 @@
         IReadOnlyList<TableColumn<Row>> catalog =
         [
             new("worker", "Worker", row => @<WorkerLink WorkerId="row.Worker.Id" WorkerName="@row.Worker.Name" />) { SortKey = row => row.Worker.Name },
-            new("workspace", "Workspace", WorkspaceCell) { SortKey = row => row.Workspace?.Name },
+            new("workspace", "Workspace", WorkspaceCell) { SortKey = row => row.Workspace?.Name ?? row.Mirror?.Repository ?? row.Mirror?.Id },
             new("path", "Path", row => row.Workspace is { } ws ? @<code>@ws.Path</code> : @<text>-</text>) { SortKey = row => row.Workspace?.Path },
-            new("size", "Size", SizeCell) { SortKey = row => row.Workspace is { } ws ? ws.SizeBytes : row.Worker.MirrorsSizeBytes, FirstDescending = true },
-            new("last-used", "Last Used", LastUsedCell) { SortKey = row => row.Workspace?.LastUsed, FirstDescending = true },
+            new("size", "Size", SizeCell) { SortKey = row => row.SizeBytes, FirstDescending = true },
+            new("last-used", "Last Used", LastUsedCell) { SortKey = row => row.LastUsed, FirstDescending = true },
             new("delete", "Delete", DeleteCell),
         ];
         columns = TableColumns.ShownFirst(catalog, Defaults);
@@ -51,13 +64,26 @@
         rows = Workers
             .SelectMany(worker => worker.Workspaces
                 .OrderByDescending(ws => ws.LastUsed)
-                .Select(ws => new Row(worker, ws))
-                .Concat(worker.ShowsMirrors ? [new Row(worker, null)] : []))
+                .Select(ws => new Row(worker, ws, null))
+                .Concat(MirrorRows(worker)))
             .ToList();
+    }
+
+    private static IEnumerable<Row> MirrorRows(WorkerView worker)
+    {
+        if (worker.Mirrors is { } mirrors)
+        {
+            return mirrors.OrderByDescending(m => m.LastUsed).Select(m => new Row(worker, null, m));
+        }
+        return worker.ShowsMirrors ? [new Row(worker, null, null)] : [];
     }
 
     private RenderFragment WorkspaceCell(Row row)
     {
+        if (row.Mirror is { } mirror)
+        {
+            return @<text><em>git mirror</em> @(mirror.Repository ?? $"{mirror.Id} (repository not recorded)")</text>;
+        }
         if (row.Workspace is not { } ws)
         {
             return @<em>git mirrors</em>;
@@ -67,25 +93,33 @@
 
     private RenderFragment SizeCell(Row row)
     {
-        if (row.Workspace is not { } ws)
+        if (row.Mirror is { SharedBytes: > 0 } mirror)
         {
-            return @<text>@DisplayFormat.MeasuredSize(true, row.Worker.MirrorsSizeBytes)</text>;
+            return @<span title="Workspaces cloned from this mirror share the rest of its files, so deleting it alone frees only the first figure, and the next job of its repository fetches a whole new copy. Deleting those workspaces first frees both.">@DisplayFormat.MeasuredSize(mirror.Measured, mirror.SizeBytes) (+@DisplayFormat.Size(mirror.SharedBytes.Value) shared)</span>;
         }
-        return @<text>@DisplayFormat.MeasuredSize(ws.Measured, ws.SizeBytes)</text>;
+        return @<text>@DisplayFormat.MeasuredSize(row.Measured, row.SizeBytes)</text>;
     }
 
     private RenderFragment LastUsedCell(Row row)
     {
-        if (row.Workspace is not { } ws)
+        if (row.LastUsed is not { } lastUsed)
         {
             return @<text>-</text>;
         }
-        return @<TimeAgo When="ws.LastUsed" />;
+        return @<TimeAgo When="lastUsed" />;
     }
 
-    /// <summary>Only a connected worker can delete, and the mirrors aren't the viewer's to delete.</summary>
+    /// <summary>Only a connected worker can delete, and mirrors only one by one.</summary>
     private RenderFragment DeleteCell(Row row)
     {
+        if (row.Mirror is { } mirror && row.Worker.IsConnected)
+        {
+            var mirrorTarget = new StorageTarget(row.Worker.Id, StorageKind.Mirror, mirror.Id);
+            return @<button class="btn btn-danger"
+                            disabled="@IsDeleting(mirrorTarget)"
+                            title="The next job of this repository on this worker fetches it all again"
+                            @onclick="() => Delete.InvokeAsync(mirrorTarget)">Delete</button>;
+        }
         if (row.Workspace is not { } ws || !row.Worker.IsConnected)
         {
             return @<text></text>;
@@ -94,9 +128,10 @@
         {
             return @<span style="color: var(--text-secondary);" title="Deleted as soon as the running job lets it go">deletes when the job ends</span>;
         }
+        var target = new StorageTarget(row.Worker.Id, StorageKind.Workspace, ws.Name);
         return @<button class="btn btn-danger"
-                        disabled="@IsDeleting(row.Worker.Id, ws.Name)"
+                        disabled="@IsDeleting(target)"
                         title="@(ws.InUse ? WorkspaceInUse.Reason : null)"
-                        @onclick="() => Delete.InvokeAsync((row.Worker.Id, ws.Name))">Delete</button>;
+                        @onclick="() => Delete.InvokeAsync(target)">Delete</button>;
     }
 }

@@ -20,6 +20,7 @@ public interface IWorkerHub
     Task<SessionAnswer> StreamMetrics(JobMetricsChunk chunk);
     Task<SessionAnswer> StreamLogs(LogChunk chunk);
     Task<SessionAnswer> WorkspaceDeleted(string name, DeleteWorkspaceResult result);
+    Task<SessionAnswer> MirrorDeleted(string mirrorId, DeleteWorkspaceResult result);
     Task<SessionAnswer> RecordWorkspaceDeletion(WorkspaceDeletionRecord record);
     SessionAnswer ReportDiagnostic(DiagnosticReport report);
     Task<SessionAnswer> ReportDiskSpace(DiskSpaceReport report);

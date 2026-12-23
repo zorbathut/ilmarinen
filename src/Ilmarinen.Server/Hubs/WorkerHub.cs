@@ -134,6 +134,10 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
         {
             session.Workspaces = [.. info.Workspaces];
         }
+        if (info.Mirrors != null)
+        {
+            session.Mirrors = [.. info.Mirrors];
+        }
 
         using (await _sessions.LockAsync(pending.WorkerId))
         {
@@ -359,6 +363,7 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
             }
 
             workers.SetWorkspaces(Context.ConnectionId, outcome.Workspaces);
+            workers.SetMirrors(Context.ConnectionId, outcome.Mirrors);
         }
 
         await scheduler.DispatchAsync();
@@ -471,12 +476,43 @@ public class WorkerHub : Hub<IWorkerClient>, IWorkerHub
         return SessionAnswer.Ok;
     }
 
-    /// <summary>A workspace the worker deleted, for the history only: it can arrive long after, so the server's list of the worker's workspaces is left alone. Taken before Resume too, which is when a worker sends what it couldn't while it was away.</summary>
+    /// <summary>As <see cref="WorkspaceDeleted"/>, for a git mirror. No delete of one is ever queued, so there is none to settle.</summary>
+    public async Task<SessionAnswer> MirrorDeleted(string mirrorId, DeleteWorkspaceResult result)
+    {
+        if (_sessions.ByConnection(Context.ConnectionId) is null)
+        {
+            return SessionAnswer.Fenced;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        // Off the list before the request is answered, so a page that refreshes on the answer doesn't show it. NotFound too: an outcome listed just before a delete can put the mirror back
+        var gone = result.Status is DeleteWorkspaceStatus.Success or DeleteWorkspaceStatus.NotFound;
+        if (gone)
+        {
+            scope.ServiceProvider.GetRequiredService<WorkerRepository>().RemoveMirror(Context.ConnectionId, mirrorId);
+        }
+        scope.ServiceProvider.GetRequiredService<WorkspaceDeletionService>().CompleteMirror(Context.ConnectionId, mirrorId, result);
+        if (gone)
+        {
+            _uiEvents.NotifyWorkersChanged();
+            await scope.ServiceProvider.GetRequiredService<JobScheduler>().DispatchAsync();
+        }
+        return SessionAnswer.Ok;
+    }
+
+    /// <summary>A workspace or git mirror the worker deleted, for the history only: it can arrive long after, so the server's lists of what the worker holds are left alone. Taken before Resume too, which is when a worker sends what it couldn't while it was away.</summary>
     public async Task<SessionAnswer> RecordWorkspaceDeletion(WorkspaceDeletionRecord record)
     {
         if (_sessions.ByConnection(Context.ConnectionId) is not { } session)
         {
             return SessionAnswer.Fenced;
+        }
+
+        if ((record.WorkspaceName == null) == (record.MirrorId == null))
+        {
+            // Answered Ok all the same: refused, the worker would send it again on every reconnect
+            _logger.LogWarning("Dropping deletion record {RecordId} from worker {WorkerId}: it must name either a workspace or a git mirror", record.Id, session.WorkerId);
+            return SessionAnswer.Ok;
         }
 
         using var scope = _scopeFactory.CreateScope();

@@ -74,6 +74,8 @@ public class RunHistoryRepository
             Id = record.Id,
             WorkerId = workerId,
             WorkspaceName = record.WorkspaceName,
+            MirrorId = record.MirrorId,
+            Repository = record.Repository,
             DeletedAt = record.DeletedAt.UtcDateTime,
             Reason = record.Reason,
             JobId = jobKnown ? record.JobId : null,

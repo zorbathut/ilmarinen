@@ -84,6 +84,12 @@ public sealed class RecordingWorkerClient : IWorkerClient
         return _inner.DeleteWorkspace(workspaceName);
     }
 
+    public Task DeleteMirror(string mirrorId)
+    {
+        Messages.Add($"DeleteMirror {mirrorId}");
+        return _inner.DeleteMirror(mirrorId);
+    }
+
     public Task DeleteDockerLeftover(DockerLeftoverRef leftover)
     {
         Messages.Add($"DeleteDockerLeftover {leftover.Kind} {leftover.Id}");

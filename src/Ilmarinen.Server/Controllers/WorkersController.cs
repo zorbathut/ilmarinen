@@ -54,7 +54,7 @@ public class WorkersController : ControllerBase
         return Ok(status);
     }
 
-    /// <summary>The workspaces workers have deleted, and why, newest first. Workers before protocol v4 don't report theirs.</summary>
+    /// <summary>The workspaces and git mirrors workers have deleted, and why, newest first; a mirror's has a <c>mirrorId</c> and no <c>workspaceName</c>. Workers before protocol v4 don't report theirs.</summary>
     /// <param name="since">Only deletions made at or after this time.</param>
     [HttpGet("workspace-deletions")]
     public async Task<ActionResult<IReadOnlyList<WorkspaceDeletionInfo>>> GetWorkspaceDeletions([FromQuery, BindRequired] DateTimeOffset since, [FromServices] RunHistoryRepository history)
@@ -114,6 +114,22 @@ public class WorkersController : ControllerBase
         {
             DeleteWorkspaceStatus.Success => Ok(result),
             DeleteWorkspaceStatus.InUse => Accepted(new { message = "In use by the running job; it will be deleted once the job ends." }),
+            DeleteWorkspaceStatus.NotFound => NotFound(new { error = result.Error }),
+            DeleteWorkspaceStatus.Timeout => StatusCode(504, new { error = result.Error }),
+            _ => BadRequest(new { error = result.Error })
+        };
+    }
+
+    /// <summary>Deletes a git mirror the worker keeps, by its id from the worker's <c>mirrors</c>. 409 while a job is fetching into it or checking out from it.</summary>
+    [HttpDelete("{workerId}/mirrors/{mirrorId}")]
+    public async Task<ActionResult> DeleteMirror(Guid workerId, string mirrorId)
+    {
+        var result = await _deletionService.RequestMirrorAsync(workerId, mirrorId);
+
+        return result.Status switch
+        {
+            DeleteWorkspaceStatus.Success => Ok(result),
+            DeleteWorkspaceStatus.InUse => Conflict(new { error = result.Error }),
             DeleteWorkspaceStatus.NotFound => NotFound(new { error = result.Error }),
             DeleteWorkspaceStatus.Timeout => StatusCode(504, new { error = result.Error }),
             _ => BadRequest(new { error = result.Error })

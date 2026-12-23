@@ -1,6 +1,6 @@
 namespace Ilmarinen.Protocol;
 
-/// <summary>Why a worker deleted a workspace. Stored as numbers: append only.</summary>
+/// <summary>Why a worker deleted a workspace or git mirror. Stored as numbers: append only.</summary>
 public enum WorkspaceDeletionReason
 {
     /// <summary>Someone asked for it, on the worker's page or through the API.</summary>

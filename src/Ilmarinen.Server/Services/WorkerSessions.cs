@@ -40,6 +40,9 @@ public sealed class WorkerSession
     public int ProtocolVersion { get; init; }
 
     public ImmutableList<WorkspaceInfo> Workspaces = ImmutableList<WorkspaceInfo>.Empty;
+
+    /// <summary>The git mirrors the worker keeps; null for a worker that doesn't list them (before protocol v5), whose mirrors can't be deleted one by one.</summary>
+    public ImmutableList<MirrorInfo>? Mirrors;
 }
 
 /// <summary>Which connection a worker's handshake may take over from, as the protocol model decides it.</summary>

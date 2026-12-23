@@ -586,14 +586,19 @@ namespace Ilmarinen.Database.Migrations
                     b.Property<DateTime>("LastUsed")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("MirrorId")
+                        .HasColumnType("text");
+
                     b.Property<int>("Reason")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Repository")
+                        .HasColumnType("text");
 
                     b.Property<Guid>("WorkerId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("WorkspaceName")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");

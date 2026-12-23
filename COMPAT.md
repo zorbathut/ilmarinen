@@ -14,6 +14,10 @@ An entry names the code and says what it does for older workers:
 - `WorkerHub.ReportOutcome`: treats a missing `DiskUse` as unknown, for workers before v3. Test: `DiskUseTests.AnOutcomeWithoutDiskUse_IsStored`.
 ```
 
+## Until v5 (added 2026-12-23)
+
+- A worker before v5 doesn't list its git mirrors (`WorkerAuthenticate.Mirrors`, `JobOutcome.Mirrors`, `WorkspaceUsageReport.MirrorSizes` are null), and doesn't delete one when told to. So `WorkerSession.Mirrors` is nullable, and null means a delete is refused without asking it (`WorkspaceDeletionService.RequestMirrorAsync`). Going with it: that refusal, and the nullability of `WorkerSession.Mirrors`, `WorkerAuthenticate.Mirrors` and `WorkspaceUsageReport.MirrorSizes` (`JobOutcome.Mirrors` stays nullable: a hand-back has none). The single "git mirrors" row of `WorkspaceTable` stays, for workers that aren't connected. Test: `MirrorDeletionTests.AWorkerBeforeV5_ShowsItsMirrorsTotal_AndIsSentNoDelete`.
+
 ## Until v4 (added 2026-12-22)
 
 - `WorkerFloor.Of`: judges a worker before v4 (`WorkerFloor.TakenFromServerFromVersion`), which keeps the floor of its own `ILMARINEN_MIN_FREE_GB` and ignores `JobAssignment.MinFreeBytes`, by the floor it reports (`DiskSpaceReport.MinFreeBytes`) over the one set on the server. Going with it: the version check and its constant, the `protocolVersion` parameters of `WorkerFloor.Of`/`SourceOf` and `WorkerRepository.DiskOf`, `DiskSpaceReport.MinFreeBytes`, `WorkerFloorSource.Worker` and the worker page's "too old to take its floor" line, and the floor comparison in `WorkerRepository.SetDiskSpace`. Tests: `WorkerFloorTests.AWorkerBeforeV4_IsJudgedByTheFloorItReports`, `WorkerFloorSettingTests.AWorkerBeforeV4_KeepsTheFloorItReports_UntilItUpdates`, and the last stanza of `DiskRoomTests.ASleeper_IsJudgedByTheFloorSetForIt_OrIfOlderThanV4_TheOneItReported` (and the `OrIfOlderThanV4` in its name).

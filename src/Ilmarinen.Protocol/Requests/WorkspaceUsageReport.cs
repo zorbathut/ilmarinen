@@ -16,4 +16,9 @@ public record WorkspaceUsageReport
     /// Disk space the git mirrors take. Null when it couldn't be measured.
     /// </summary>
     public long? MirrorsSizeBytes { get; init; }
+
+    /// <summary>
+    /// Per mirror id: what that mirror takes; a null value when it couldn't be measured. Null altogether from a worker before v5.
+    /// </summary>
+    public IReadOnlyDictionary<string, MirrorSize?>? MirrorSizes { get; init; }
 }

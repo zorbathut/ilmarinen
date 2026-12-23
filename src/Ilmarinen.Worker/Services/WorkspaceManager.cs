@@ -2,6 +2,7 @@ using Ilmarinen.Models;
 using Ilmarinen.Protocol.Requests;
 using Ilmarinen.Protocol.Responses;
 using Ilmarinen.Protocol;
+using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -42,8 +43,9 @@ public class WorkspaceManager
 
     // The latest measurement's sizes, for choosing what to delete to make room.
     private volatile IReadOnlyDictionary<string, long?> _lastSizes = new Dictionary<string, long?>();
+    private volatile IReadOnlyDictionary<string, MirrorSize?> _lastMirrorSizes = new Dictionary<string, MirrorSize?>();
 
-    /// <summary>Raised for every workspace deleted, once no job can reach it any more.</summary>
+    /// <summary>Raised for every workspace or git mirror deleted, once no job can reach it any more.</summary>
     public event Action<WorkspaceDeletionRecord>? Deleted;
 
     public WorkspaceManager(WorkerConfig config, ILogger<WorkspaceManager> logger)
@@ -73,6 +75,53 @@ public class WorkspaceManager
     }
 
     /// <summary>
+    /// Lists the git mirrors. A mirror counts as used no earlier than any workspace cloned from it, whatever its own time stamp says (one from before mirrors were stamped, or left by a worker that was killed, says too little): the workspaces hold its files too, so deleting it before them would free next to nothing, and the next fetch would take the space twice.
+    /// </summary>
+    public IReadOnlyList<MirrorInfo> DiscoverMirrors()
+    {
+        var ids = GitMirror.List(_config.WorkspacePath);
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        var clones = DiscoverWorkspaces()
+            .Select(w => (w.LastUsed, Origin: ReadRepository(w.Path, () =>
+            {
+                using var repo = new Repository(w.Path);
+                return repo.Network.Remotes["origin"]?.Url;
+            })))
+            .Where(w => w.Origin != null)
+            .ToLookup(w => MirrorId.Of(w.Origin!), w => w);
+
+        return ids.Select(id =>
+        {
+            var path = GitMirror.PathForId(_config.WorkspacePath, id);
+            var ownUse = new DateTimeOffset(Directory.GetLastWriteTimeUtc(path));
+            return new MirrorInfo
+            {
+                Id = id,
+                Repository = ReadRepository(path, () => GitMirror.RepositoryOf(path)) ?? clones[id].Select(c => MirrorId.RepositoryName(c.Origin!)).FirstOrDefault(name => name != null),
+                LastUsed = clones[id].Select(c => c.LastUsed).Append(ownUse).Max()
+            };
+        }).ToList();
+    }
+
+    /// <summary>What <paramref name="read"/> finds in the repository at <paramref name="path"/>; null if it can't be opened, as one being deleted, or broken by a step, can't. Listing goes on without it.</summary>
+    private string? ReadRepository(string path, Func<string?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (LibGit2SharpException ex)
+        {
+            _logger.LogDebug(ex, "Could not read the repository at {Path}", path);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Measures the disk space each workspace would free if deleted, and the space the git mirrors take.
     /// </summary>
     public async Task<WorkspaceUsageReport> MeasureUsageAsync(CancellationToken cancellationToken)
@@ -89,11 +138,24 @@ public class WorkspaceManager
             }
         }
 
+        var mirrorSizes = new Dictionary<string, MirrorSize?>();
+        foreach (var id in GitMirror.List(_config.WorkspacePath))
+        {
+            var path = GitMirror.PathForId(_config.WorkspacePath, id);
+            var usage = await MeasureAsync(path, cancellationToken);
+            if (Directory.Exists(path))
+            {
+                mirrorSizes[id] = usage is { } size ? new MirrorSize { TotalBytes = size.TotalBytes, FreedBytes = size.FreedBytes } : null;
+            }
+        }
+
+        // Walked again as a whole: it may also hold what interrupted rebuilds left
         var mirrors = Path.Combine(_config.WorkspacePath, GitMirror.MirrorsDirectory);
         long? mirrorsSize = Directory.Exists(mirrors) ? (await MeasureAsync(mirrors, cancellationToken))?.TotalBytes : 0;
 
         _lastSizes = sizes;
-        return new WorkspaceUsageReport { WorkspaceSizes = sizes, MirrorsSizeBytes = mirrorsSize };
+        _lastMirrorSizes = mirrorSizes;
+        return new WorkspaceUsageReport { WorkspaceSizes = sizes, MirrorsSizeBytes = mirrorsSize, MirrorSizes = mirrorSizes };
     }
 
     /// <summary>The workspaces that could be deleted to make room, each with its last measured size; all but <paramref name="keep"/>.</summary>
@@ -227,65 +289,86 @@ public class WorkspaceManager
             };
         }
 
-        WorkspaceDeletionRecord record;
+        return Delete(workDir, $"workspace '{name}'", () => _activeWorkspace == name, () => new WorkspaceDeletionRecord
+        {
+            Id = Guid.CreateVersion7(),
+            WorkspaceName = name,
+            DeletedAt = DateTimeOffset.UtcNow,
+            Reason = reason,
+            JobId = job?.Id,
+            AssignmentId = job?.AssignmentId,
+            FreedBytesEstimate = _lastSizes.GetValueOrDefault(name),
+            LastUsed = Directory.GetLastWriteTimeUtc(workDir)
+        });
+    }
+
+    /// <summary>
+    /// Attempts to delete a git mirror, as <see cref="TryDelete"/> does a workspace. Refuses while a job is fetching into it or checking out from it. Workspaces cloned from it are whole without it, and the next job of its repository makes it again.
+    /// </summary>
+    /// <param name="job">The job it is deleted for; null when someone asked for it.</param>
+    public DeleteWorkspaceResult TryDeleteMirror(string id, WorkspaceDeletionReason reason, JobAssignment? job)
+    {
+        // Looked up rather than made into a path, so an id can't name anything else on the disk
+        if (DiscoverMirrors().FirstOrDefault(m => m.Id == id) is not { } mirror)
+        {
+            return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.NotFound, Error = $"There is no git mirror '{id}'." };
+        }
+
+        return Delete(GitMirror.PathForId(_config.WorkspacePath, id), $"git mirror '{mirror.Repository ?? id}'", () => _activeMirror == id, () => new WorkspaceDeletionRecord
+        {
+            Id = Guid.CreateVersion7(),
+            MirrorId = id,
+            Repository = mirror.Repository,
+            DeletedAt = DateTimeOffset.UtcNow,
+            Reason = reason,
+            JobId = job?.Id,
+            AssignmentId = job?.AssignmentId,
+            FreedBytesEstimate = _lastMirrorSizes.GetValueOrDefault(id)?.FreedBytes,
+            LastUsed = mirror.LastUsed
+        });
+    }
+
+    /// <param name="what">Names it in logs and errors.</param>
+    /// <param name="inUse">Whether a job is using it; asked, like <paramref name="record"/>, under the lock that marks things in use.</param>
+    private DeleteWorkspaceResult Delete(string path, string what, Func<bool> inUse, Func<WorkspaceDeletionRecord> record)
+    {
+        WorkspaceDeletionRecord deleted;
         string doomed;
         lock (_lock)
         {
-            if (_activeWorkspace == name)
+            if (inUse())
             {
-                return new DeleteWorkspaceResult
-                {
-                    Status = DeleteWorkspaceStatus.InUse,
-                    Error = "Workspace is currently in use by a running job."
-                };
+                return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.InUse, Error = $"The {what} is currently in use by a running job." };
             }
 
-            if (!Directory.Exists(workDir))
+            if (!Directory.Exists(path))
             {
-                return new DeleteWorkspaceResult
-                {
-                    Status = DeleteWorkspaceStatus.NotFound,
-                    Error = $"Workspace '{name}' does not exist."
-                };
+                return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.NotFound, Error = $"The {what} does not exist." };
             }
 
             try
             {
-                record = new WorkspaceDeletionRecord
-                {
-                    Id = Guid.CreateVersion7(),
-                    WorkspaceName = name,
-                    DeletedAt = DateTimeOffset.UtcNow,
-                    Reason = reason,
-                    JobId = job?.Id,
-                    AssignmentId = job?.AssignmentId,
-                    FreedBytesEstimate = _lastSizes.GetValueOrDefault(name),
-                    LastUsed = Directory.GetLastWriteTimeUtc(workDir)
-                };
-                doomed = MoveAsideUnderLock(workDir);
+                deleted = record();
+                doomed = MoveAsideUnderLock(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _logger.LogError(ex, "Failed to move workspace {WorkspaceName} aside for deletion", name);
-                return new DeleteWorkspaceResult
-                {
-                    Status = DeleteWorkspaceStatus.Error,
-                    Error = $"Failed to delete workspace: {ex.Message}"
-                };
+                _logger.LogError(ex, "Failed to move {What} aside for deletion", what);
+                return new DeleteWorkspaceResult { Status = DeleteWorkspaceStatus.Error, Error = $"Failed to delete the {what}: {ex.Message}" };
             }
         }
 
-        Deleted?.Invoke(record);
+        Deleted?.Invoke(deleted);
 
-        // Once moved aside the workspace is gone, whatever becomes of its tree: no job can reach it by name, so the delete has succeeded. Space the tree still holds is the sweep's to recover.
+        // Once moved aside it is gone, whatever becomes of its tree: no job can reach it, so the delete has succeeded. Space the tree still holds is the sweep's to recover.
         try
         {
             DirectoryTree.Delete(doomed);
-            _logger.LogInformation("Deleted workspace: {WorkspaceName}", name);
+            _logger.LogInformation("Deleted {What}", what);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Deleted workspace {WorkspaceName}, but not all of its files: what remains is in {Remains}, and holds space until a later sweep clears it", name, doomed);
+            _logger.LogError(ex, "Deleted {What}, but not all of its files: what remains is in {Remains}, and holds space until a later sweep clears it", what, doomed);
         }
         finally
         {

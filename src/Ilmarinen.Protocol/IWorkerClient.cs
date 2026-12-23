@@ -10,6 +10,9 @@ public interface IWorkerClient
     Task CancelJob(string jobId);
     Task DeleteWorkspace(string workspaceName);
 
+    /// <summary>Deletes a git mirror the worker listed (<see cref="Requests.WorkerAuthenticate.Mirrors"/>), which only workers at protocol v5 or later do.</summary>
+    Task DeleteMirror(string mirrorId);
+
     /// <summary>Sent only to workers at protocol v3 or later.</summary>
     Task DeleteDockerLeftover(DockerLeftoverRef leftover);
 
