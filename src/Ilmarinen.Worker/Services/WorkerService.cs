@@ -754,7 +754,8 @@ public class WorkerService : BackgroundService
         // A job never runs on its caller's thread: until its first await that really suspends it would, however long its synchronous start takes (making room, or a whole mirror fetch when the sleep inhibitor fails at once), and whatever the caller holds would stay held that long.
         await Task.Yield();
 
-        var startTime = DateTime.UtcNow;
+        // Not the wall clock, which can be set back while the job runs
+        var elapsed = Stopwatch.StartNew();
         var setup = new SetupClock(TimeProvider.System);
         var freeAtStart = _diskSpace.Read(_config.WorkspacePath)?.FreeBytes;
         var status = JobStatus.Failed;
@@ -853,7 +854,7 @@ public class WorkerService : BackgroundService
                 FetchedBytes = diskWatch.FetchedBytes,
                 StoppedInFetch = diskWatch.StoppedInFetch
             };
-            await FinishJobAsync(job, status, DateTime.UtcNow - startTime, diskUse, setup.Read(), freeAtStart);
+            await FinishJobAsync(job, status, elapsed.Elapsed, diskUse, setup.Read(), freeAtStart);
         }
     }
 
