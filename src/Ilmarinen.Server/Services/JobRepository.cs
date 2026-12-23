@@ -259,9 +259,9 @@ public class JobRepository
     }
 
     /// <summary>
-    /// Changes a job's priorities if it is still Queued: once assigned they have done their work. Unknown names throw <see cref="InvalidSubmissionException"/>. Must run under the dispatch lock (<see cref="JobScheduler.UpdateQueuedJobAsync"/>), or a dispatch that read the old values could assign the job to a worker the new minimum excludes.
+    /// Changes a job's priorities if it is still Queued: once assigned they have done their work. Unknown names throw <see cref="InvalidSubmissionException"/>. Must run under the dispatch lock (<see cref="JobScheduler.UpdateJobAsync"/>), or a dispatch that read the old values could assign the job to a worker the new minimum excludes.
     /// </summary>
-    public async Task<JobUpdateResult> UpdateQueuedAsync(Guid id, JobUpdate update)
+    public async Task<JobUpdateResult> UpdateAsync(Guid id, JobUpdate update)
     {
         var priorityId = update.Priority != null ? (await _priorities.ResolveAsync(PriorityKind.Job, update.Priority)).Id : (Guid?)null;
         var setMinimum = update.MinWorkerPriority != null;

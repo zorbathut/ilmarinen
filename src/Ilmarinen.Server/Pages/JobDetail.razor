@@ -58,7 +58,7 @@
                     @* Keyed on the save counter as well as the value: a refused save leaves the stored value unchanged, and without the counter the dropdown would keep showing the value picked instead of the one stored. *@
                     <span class="detail-label">Min Worker Priority</span>
                     <span class="detail-value">
-                        <select @key="(job.MinWorkerPriority, prioritySaves)" disabled="@savingPriority"
+                        <select @key="(job.MinWorkerPriority, saves)" disabled="@saving"
                                 @onchange="e => UpdatePriorities(new JobUpdate { MinWorkerPriority = (string)e.Value! })">
                             <option value="@PriorityNames.AnyWorker" selected="@(job.MinWorkerPriority == null)">Any worker</option>
                             @foreach (var priority in workerPriorities)
@@ -70,7 +70,7 @@
 
                     <span class="detail-label">Job Priority</span>
                     <span class="detail-value">
-                        <select @key="(job.Priority, prioritySaves)" disabled="@savingPriority"
+                        <select @key="(job.Priority, saves)" disabled="@saving"
                                 @onchange="e => UpdatePriorities(new JobUpdate { Priority = (string)e.Value! })">
                             @foreach (var priority in jobPriorities)
                             {
@@ -220,8 +220,8 @@ else
 
     private IReadOnlyList<PriorityRef> workerPriorities = [];
     private IReadOnlyList<PriorityRef> jobPriorities = [];
-    private bool savingPriority;
-    private int prioritySaves;
+    private bool saving;
+    private int saves;
     private string? priorityError;
     private IReadOnlyList<TableColumn<ArtifactInfo>> artifactColumns = [];
 
@@ -295,14 +295,14 @@ else
 
     private async Task UpdatePriorities(JobUpdate update)
     {
-        savingPriority = true;
+        saving = true;
         priorityError = null;
         StateHasChanged();
 
         try
         {
             // A job no longer queued needs no message here: the refetch below shows its new status, and the selects give way to plain text.
-            await Scheduler.UpdateQueuedJobAsync(jobGuid, update);
+            await Scheduler.UpdateJobAsync(jobGuid, update);
             (job, estimate) = await FetchJobAsync(jobGuid);
         }
         catch (InvalidSubmissionException ex)
@@ -316,8 +316,8 @@ else
         }
         finally
         {
-            savingPriority = false;
-            prioritySaves++;
+            saving = false;
+            saves++;
         }
     }
 

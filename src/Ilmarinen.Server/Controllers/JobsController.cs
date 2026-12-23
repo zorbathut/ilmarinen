@@ -134,7 +134,7 @@ public class JobsController : ControllerBase
             return BadRequest(new { error = "Nothing to change: give priority, minWorkerPriority, or both." });
         }
 
-        var result = await _scheduler.UpdateQueuedJobAsync(id, update);
+        var result = await _scheduler.UpdateJobAsync(id, update);
         switch (result.Status)
         {
             case JobUpdateStatus.NotFound:
