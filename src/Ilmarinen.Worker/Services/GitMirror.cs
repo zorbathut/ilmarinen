@@ -1,9 +1,8 @@
+using Ilmarinen.Protocol;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System;
 
@@ -37,8 +36,7 @@ public static class GitMirror
 
     public static string PathFor(string workspaceRoot, string repoUrl)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(RepositoryKey(repoUrl))))[..16].ToLowerInvariant();
-        return Path.Combine(workspaceRoot, MirrorsDirectory, $"{hash}.git");
+        return Path.Combine(workspaceRoot, MirrorsDirectory, $"{MirrorId.Of(repoUrl)}.git");
     }
 
     /// <summary>
@@ -204,35 +202,6 @@ public static class GitMirror
         }
 
         return commit;
-    }
-
-    /// <summary>
-    /// Identifies the repository a URL names: user info, scheme, a trailing slash or <c>.git</c> and the host's case don't matter, so spellings of one repository share a mirror, while paths differing in case are different repositories, and so are HTTP servers on different ports of one host.
-    /// </summary>
-    internal static string RepositoryKey(string url)
-    {
-        url = url.Trim().TrimEnd('/');
-        if (url.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
-        {
-            url = url[..^4];
-        }
-
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && !uri.IsFile && uri.Host.Length > 0)
-        {
-            // Only HTTP's port tells servers apart: an SSH port is another way in to the same host's repositories
-            var port = (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && !uri.IsDefaultPort ? $":{uri.Port}" : "";
-            return $"{uri.Host.ToLowerInvariant()}{port}{uri.AbsolutePath}";
-        }
-
-        // scp-style `user@host:path`
-        var colon = url.IndexOf(':');
-        var at = url.IndexOf('@');
-        if (colon > 0 && !url.Contains("://") && at < colon)
-        {
-            return $"{url[(at + 1)..colon].ToLowerInvariant()}/{url[(colon + 1)..].TrimStart('/')}";
-        }
-
-        return url;
     }
 
     private static bool IsReachable(Repository mirror, Commit commit)
