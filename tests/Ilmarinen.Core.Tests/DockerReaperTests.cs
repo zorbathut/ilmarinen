@@ -78,8 +78,8 @@ public class DockerReaperTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await objects.NetworkExistsAsync(network), Is.False);
-            Assert.That(await objects.ContainerExistsAsync(member), Is.False, "a never-started container on the network is the run's");
+            Assert.That(await GoesAsync(() => objects.NetworkExistsAsync(network)), Is.True);
+            Assert.That(await GoesAsync(() => objects.ContainerExistsAsync(member)), Is.True, "a never-started container on the network is the run's");
             Assert.That(await objects.ContainerExistsAsync(visitor), Is.True, "a container that only connected to the network outlives it");
         });
     }
@@ -96,7 +96,7 @@ public class DockerReaperTests
 
         await ReaperFor(objects.Client).ReapAsync(default);
 
-        Assert.That(await objects.ContainerExistsAsync(orphan), Is.False);
+        Assert.That(await GoesAsync(() => objects.ContainerExistsAsync(orphan)), Is.True);
     }
 
     // The never-started container a cancelled step's docker run leaves once the run's network is deleted: it can never start again.
@@ -110,7 +110,7 @@ public class DockerReaperTests
 
         await ReaperFor(objects.Client).ReapAsync(default);
 
-        Assert.That(await objects.ContainerExistsAsync(stranded), Is.False);
+        Assert.That(await GoesAsync(() => objects.ContainerExistsAsync(stranded)), Is.True);
     }
 
     [Test]
@@ -126,7 +126,7 @@ public class DockerReaperTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await objects.TagExistsAsync(orphanTag), Is.False, "its run's network is gone");
+            Assert.That(await GoesAsync(() => objects.TagExistsAsync(orphanTag)), Is.True, "its run's network is gone");
             Assert.That(await objects.TagExistsAsync(liveTag), Is.True, "its run's network still exists");
             Assert.That(await objects.TagExistsAsync(scriptTag), Is.True, "a tag the script chose isn't Ilmarinen's");
         });
@@ -180,13 +180,28 @@ public class DockerReaperTests
         Assert.Multiple(async () =>
         {
             Assert.That(unknownResult.Status, Is.EqualTo(DockerLeftoverDeleteStatus.Deleted));
-            Assert.That(await objects.ContainerExistsAsync(member), Is.False, "a network goes with its own containers");
+            Assert.That(await GoesAsync(() => objects.ContainerExistsAsync(member)), Is.True, "a network goes with its own containers");
             Assert.That(ownResult.Status, Is.EqualTo(DockerLeftoverDeleteStatus.StillAlive));
             Assert.That(await objects.NetworkExistsAsync(own), Is.True);
             Assert.That(strangerResult.Status, Is.EqualTo(DockerLeftoverDeleteStatus.NotALeftover), "a container Ilmarinen didn't make is never deleted");
             Assert.That(await objects.ContainerExistsAsync(stranger), Is.True);
             Assert.That(goneResult.Status, Is.EqualTo(DockerLeftoverDeleteStatus.NotFound));
         });
+    }
+
+    /// <summary>Whether the object goes, given a moment: another reaper on the shared daemon can be removing it already, and then this one leaves it to that, which may not have finished.</summary>
+    private static async Task<bool> GoesAsync(Func<Task<bool>> exists)
+    {
+        var clock = Stopwatch.StartNew();
+        while (await exists())
+        {
+            if (clock.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                return false;
+            }
+            await Task.Delay(100);
+        }
+        return true;
     }
 
     // The reaper sweeps the whole shared daemon, so a warning may be about anybody's objects: shown, not failed on.
