@@ -69,6 +69,7 @@ public class JobRunnerTests
             new LogCollector(job.Id, job.AssignmentId, sender, logger),
             metrics: null,
             new SetupClock(TimeProvider.System),
+            Watch(config),
             takeWorkspace: _ => Task.CompletedTask);
 
         await runner.ExecuteAsync();
@@ -82,6 +83,49 @@ public class JobRunnerTests
             "a commit report the server can't take right now must wait for the next reconnect, not fail the job");
         Assert.That(buffered!.Args, Is.EqualTo(new object[] { job.Id, headSha }));
         Assert.That(buffer.IsEmpty, Is.True);
+    }
+
+    /// <summary>There is space for a second copy of the mirror, but it is the script's.</summary>
+    [TestCase(0, true)]
+    [TestCase(1_000_000_000, false)]
+    public async Task ExecuteAsync_AnOvergrownMirror_IsRebuiltOnlyInSpaceTheJobDoesntNeed(long needed, bool rebuilt)
+    {
+        var config = new WorkerConfig { ServerUrl = "http://localhost:1", WorkerKey = "unused", WorkspacePath = Path.Combine(_root, "workspaces") };
+        var job = new JobAssignment { Id = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), MinFreeBytes = 0, DiskNeededBytes = needed, RepoUrl = _repoDir, Ref = "master", ScriptPath = "missing.csx" };
+        InitRepoWithOneCommit();
+        GitMirror.Sync(config.WorkspacePath, _repoDir, null, null, NullLogger.Instance, default);
+        var filler = Path.Combine(GitMirror.PathFor(config.WorkspacePath, _repoDir), "objects", "pack", "filler-");
+        for (var n = 0; n < 65; n++)
+        {
+            File.WriteAllText($"{filler}{n}.pack", "");
+        }
+        var logger = new LoggerCapture();
+        var sender = new BufferedHubSender(() => null, new MessageBuffer(), logger);
+
+        await new JobRunner(config, new WorkspaceManager(config, NullLogger<WorkspaceManager>.Instance), job, sender, logger, new LogCollector(job.Id, job.AssignmentId, sender, logger), metrics: null, new SetupClock(TimeProvider.System), new DiskWatch(new FixedDisk(), config.WorkspacePath, 0, logger), takeWorkspace: _ => Task.CompletedTask).ExecuteAsync();
+
+        Assert.That(File.Exists($"{filler}0.pack"), Is.EqualTo(!rebuilt));
+    }
+
+    private sealed class FixedDisk : IDiskSpace
+    {
+        public DiskReading? Read(string path)
+        {
+            return new DiskReading(1_000_000_000, 2_000_000_000);
+        }
+    }
+
+    private static DiskWatch Watch(WorkerConfig config)
+    {
+        return new DiskWatch(new UnreadableDisk(), config.WorkspacePath, 0, NullLogger.Instance);
+    }
+
+    private sealed class UnreadableDisk : IDiskSpace
+    {
+        public DiskReading? Read(string path)
+        {
+            return null;
+        }
     }
 
     /// <summary>A punt or cancel arriving while the fetch hangs on a dead connection stops the job then and there.</summary>
@@ -116,6 +160,7 @@ public class JobRunnerTests
             new LogCollector(job.Id, job.AssignmentId, sender, logger),
             metrics: null,
             setup,
+            Watch(config),
             takeWorkspace: _ => Task.CompletedTask);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         var clock = Stopwatch.StartNew();

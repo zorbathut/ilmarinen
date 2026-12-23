@@ -227,7 +227,7 @@ public class WorkspaceGitHelperTests
     /// <summary>The first run of a workspace clones it from the mirror and later runs update it from there, as a job does.</summary>
     private void Prepare(string sha)
     {
-        var mirror = GitMirror.Sync(Path.Combine(_root, "workspaces"), _remoteDir, null, NullLogger.Instance, CancellationToken.None);
+        var mirror = GitMirror.Sync(Path.Combine(_root, "workspaces"), _remoteDir, null, null, NullLogger.Instance, CancellationToken.None);
         if (Directory.Exists(_workspaceDir))
         {
             WorkspaceGitHelper.ResetWorkspace(_workspaceDir, _remoteDir);

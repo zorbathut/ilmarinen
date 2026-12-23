@@ -30,7 +30,7 @@ public static class GitMirror
     private static readonly Regex MirrorName = new(@"^(?<id>[0-9a-f]{16})\.git(?<unfinished>\.(tmp|old)-.+)?$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The mirror is never repacked or garbage-collected (a repack could drop objects a job's hardlinked clone is reading), so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into.
+    /// The mirror is never repacked or garbage-collected (a repack could drop objects a job's hardlinked clone is reading), so every fetch that brings something new adds a pack, and nothing ever drops force-pushed-away objects. Past this many packs the mirror is rebuilt from scratch instead of fetched into, once there is room for a second copy of it.
     /// </summary>
     private const int MaxPacks = 64;
 
@@ -87,26 +87,32 @@ public static class GitMirror
     }
 
     /// <summary>
-    /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing or overgrown mirror is built afresh. One the fetch fails on is rebuilt only if the remote answers and the mirror then fails its own check (<see cref="Verify"/>): otherwise the remote or the link to it is the problem, and a rebuild would only fetch everything over it again.
+    /// Brings the mirror of <paramref name="repoUrl"/> up to date with the remote and returns its path. A missing mirror is built afresh, and so is an overgrown one if there is room: the old one stays until the new one is complete, so without it the job would run out of disk, and so would every retry. One the fetch fails on is rebuilt only if the remote answers and the mirror then fails its own check (<see cref="Verify"/>): otherwise the remote or the link to it is the problem, and a rebuild would only fetch everything over it again.
     /// </summary>
+    /// <param name="roomBytes">The disk space the mirror may take, beyond what the rest of the job needs; null if it isn't known, which counts as enough.</param>
     /// <exception cref="GitCommandException">Thrown if the fetch fails and the mirror isn't to blame.</exception>
     /// <exception cref="OperationCanceledException">Thrown if <paramref name="cancellationToken"/> was cancelled.</exception>
-    public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, ILogger logger, CancellationToken cancellationToken)
+    public static string Sync(string workspaceRoot, string repoUrl, string? gitToken, long? roomBytes, ILogger logger, CancellationToken cancellationToken)
     {
         var path = PathFor(workspaceRoot, repoUrl);
         if (!Directory.Exists(path))
         {
             logger.LogInformation("Creating a mirror of {RepoUrl}", repoUrl);
-            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
+            Rebuild(workspaceRoot, repoUrl, gitToken, roomBytes, cancellationToken);
             return path;
         }
 
         var packs = CountPacks(path);
         if (packs > MaxPacks)
         {
-            logger.LogInformation("The mirror of {RepoUrl} has {Packs} packs; rebuilding it", repoUrl, packs);
-            Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
-            return path;
+            var size = SizeOf(path);
+            if (roomBytes == null || size <= roomBytes)
+            {
+                logger.LogInformation("The mirror of {RepoUrl} has {Packs} packs; rebuilding it", repoUrl, packs);
+                Rebuild(workspaceRoot, repoUrl, gitToken, roomBytes, cancellationToken);
+                return path;
+            }
+            logger.LogInformation("The mirror of {RepoUrl} has {Packs} packs, but there isn't room to rebuild its {Size:N0} bytes beside it; fetching into it as it is", repoUrl, packs, size);
         }
 
         ClearInterruptedFetch(path);
@@ -129,7 +135,7 @@ public static class GitMirror
             catch (MirrorDamagedException damage)
             {
                 logger.LogWarning(damage, "Fetching into the mirror of {RepoUrl} failed, and the mirror is damaged; rebuilding it", repoUrl);
-                Rebuild(workspaceRoot, repoUrl, gitToken, cancellationToken);
+                Rebuild(workspaceRoot, repoUrl, gitToken, roomBytes, cancellationToken);
                 return path;
             }
 
@@ -149,17 +155,23 @@ public static class GitMirror
     }
 
     /// <summary>
-    /// Replaces the mirror of <paramref name="repoUrl"/> with a fresh one from the remote. The new mirror is built beside the old one and swapped in only once it is complete, so a failure leaves the old mirror as it was.
+    /// Replaces the mirror of <paramref name="repoUrl"/> with a fresh one from the remote. The new mirror is built beside the old one and swapped in only once it is complete, so a failure leaves the old mirror as it was. Without room for both, the old one is deleted first: otherwise a damaged mirror would run the job out of disk, and stay to do the same to every retry.
     /// </summary>
+    /// <param name="roomBytes">As for <see cref="Sync"/>.</param>
     /// <exception cref="GitCommandException">Thrown if the remote can't be fetched.</exception>
     /// <exception cref="OperationCanceledException">Thrown if <paramref name="cancellationToken"/> was cancelled.</exception>
-    public static void Rebuild(string workspaceRoot, string repoUrl, string? gitToken, CancellationToken cancellationToken)
+    public static void Rebuild(string workspaceRoot, string repoUrl, string? gitToken, long? roomBytes, CancellationToken cancellationToken)
     {
         var path = PathFor(workspaceRoot, repoUrl);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         foreach (var (_, leftover) in Leftovers(workspaceRoot).Where(l => l.Id == MirrorId.Of(repoUrl)))
         {
             DirectoryTree.Delete(leftover);
+        }
+
+        if (Directory.Exists(path) && SizeOf(path) > roomBytes)
+        {
+            DirectoryTree.Delete(path);
         }
 
         var building = $"{path}.tmp-{Guid.NewGuid():N}";
@@ -357,6 +369,11 @@ public static class GitMirror
     {
         var directory = Path.Combine(workspaceRoot, MirrorsDirectory);
         return Directory.Exists(directory) ? Directory.GetDirectories(directory) : [];
+    }
+
+    private static long SizeOf(string mirrorPath)
+    {
+        return new DirectoryInfo(mirrorPath).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
     }
 
     private static int CountPacks(string path)

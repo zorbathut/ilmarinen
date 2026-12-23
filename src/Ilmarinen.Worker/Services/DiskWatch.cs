@@ -83,6 +83,12 @@ public sealed class DiskWatch : IAsyncDisposable
         });
     }
 
+    /// <summary>How much more the job may take now before it is stopped; null if free space can't be read.</summary>
+    public long? ReadRoom()
+    {
+        return _disk.Read(_path)?.FreeBytes - _minFreeBytes;
+    }
+
     /// <summary>One reading. Returns true if it stopped the job.</summary>
     public bool Observe(DiskReading? reading)
     {

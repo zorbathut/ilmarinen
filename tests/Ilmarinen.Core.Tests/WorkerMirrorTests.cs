@@ -56,7 +56,7 @@ public class WorkerMirrorTests
     {
         using (_manager.UseMirror(remote))
         {
-            GitMirror.Sync(_root, remote, null, NullLogger.Instance, CancellationToken.None);
+            GitMirror.Sync(_root, remote, null, null, NullLogger.Instance, CancellationToken.None);
         }
     }
 

@@ -28,6 +28,7 @@ public class JobRunner
     private readonly LogCollector _logCollector;
     private readonly JobMetricsSampler? _metrics;
     private readonly SetupClock _setup;
+    private readonly DiskWatch _diskWatch;
     private readonly Func<string, Task> _takeWorkspace;
     private bool _mirrorRebuilt;
 
@@ -40,6 +41,7 @@ public class JobRunner
     public bool WorkspaceFresh { get; private set; }
 
     /// <param name="setup">Times the run's setup, which this finishes when the pipeline starts.</param>
+    /// <param name="diskWatch">Watches the disk for the run, and says how much it may still take.</param>
     /// <param name="takeWorkspace">Takes the persistent workspace the job is about to use: marks it active, so deletes refuse it, and reports it. Called before the job touches it; <see cref="WorkspaceManager.ReleaseActiveWorkspace"/> lets it go when the job ends.</param>
     public JobRunner(
         WorkerConfig config,
@@ -50,6 +52,7 @@ public class JobRunner
         LogCollector logCollector,
         JobMetricsSampler? metrics,
         SetupClock setup,
+        DiskWatch diskWatch,
         Func<string, Task> takeWorkspace)
     {
         _config = config;
@@ -60,6 +63,7 @@ public class JobRunner
         _logCollector = logCollector;
         _metrics = metrics;
         _setup = setup;
+        _diskWatch = diskWatch;
         _takeWorkspace = takeWorkspace;
     }
 
@@ -158,7 +162,7 @@ public class JobRunner
         string mirrorPath;
         using (_setup.Enter(SetupPhase.Fetch))
         {
-            mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, _logger, cancellationToken);
+            mirrorPath = GitMirror.Sync(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, RoomForMirror(), _logger, cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
         PipelineAtCommit pipeline;
@@ -259,10 +263,16 @@ public class JobRunner
             _mirrorRebuilt = true;
             using (_setup.Enter(SetupPhase.Fetch))
             {
-                GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, cancellationToken);
+                GitMirror.Rebuild(_config.WorkspacePath, _job.RepoUrl, _job.GitToken, RoomForMirror(), cancellationToken);
             }
             return await read();
         }
+    }
+
+    /// <summary>The space for a second copy of the mirror while it is rebuilt: what the job may take, less what it is expected to need, since dispatch took no account of a rebuild.</summary>
+    private long? RoomForMirror()
+    {
+        return _diskWatch.ReadRoom() - _job.DiskNeededBytes;
     }
 
     private async Task<PipelineAtCommit> LoadPipelineAsync(string mirrorPath)

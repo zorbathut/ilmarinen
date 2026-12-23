@@ -247,7 +247,7 @@ public class GitMirrorTests
         Assert.Catch<GitCommandException>(() => Sync());
         Assert.That(Directory.Exists(MirrorPath()), Is.True);
 
-        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None));
+        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, null, CancellationToken.None));
         Assert.That(Directory.Exists(MirrorPath()), Is.True, "a failed rebuild leaves the old mirror in place");
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(MirrorPath())!), Has.Length.EqualTo(1), "and nothing half-built beside it");
 
@@ -267,7 +267,7 @@ public class GitMirrorTests
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         var clock = Stopwatch.StartNew();
 
-        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, NullLogger.Instance, cancel.Token));
+        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, null, NullLogger.Instance, cancel.Token));
 
         Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(30)));
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(mirror)!), Is.EqualTo(new[] { mirror }), "kept, and not rebuilt beside");
@@ -282,7 +282,7 @@ public class GitMirrorTests
         using var remote = new SilentRemote();
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, NullLogger.Instance, cancel.Token));
+        Assert.Catch<OperationCanceledException>(() => GitMirror.Sync(_workspaceRoot, remote.Url, null, null, NullLogger.Instance, cancel.Token));
 
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(GitMirror.PathFor(_workspaceRoot, remote.Url))!), Is.Empty);
     }
@@ -293,7 +293,7 @@ public class GitMirrorTests
     {
         var marker = Path.Combine(_root, "injected");
 
-        Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, NullLogger.Instance, CancellationToken.None));
+        Assert.Catch<GitCommandException>(() => GitMirror.Sync(_workspaceRoot, $"--upload-pack=touch {marker};", null, null, NullLogger.Instance, CancellationToken.None));
 
         Assert.That(File.Exists(marker), Is.False);
     }
@@ -374,7 +374,7 @@ public class GitMirrorTests
             File.WriteAllText(file, "garbage");
         }
 
-        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None);
+        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, null, CancellationToken.None);
 
         using var mirror = new Repository(MirrorPath());
         Assert.That(mirror.Lookup<Commit>(c1)?.Tree["file.txt"], Is.Not.Null);
@@ -389,7 +389,7 @@ public class GitMirrorTests
         Directory.CreateDirectory(MirrorPath() + ".tmp-0123");
         Directory.CreateDirectory(MirrorPath() + ".old-4567");
 
-        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, CancellationToken.None);
+        GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, null, CancellationToken.None);
 
         Assert.That(Directory.GetDirectories(Path.GetDirectoryName(MirrorPath())!), Is.EqualTo(new[] { MirrorPath() }));
     }
@@ -472,9 +472,50 @@ public class GitMirrorTests
         Assert.DoesNotThrow(Sync);
     }
 
+    [Test]
+    public void Sync_AnOvergrownMirror_IsRebuiltOnlyWhereThereIsRoomForASecond()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        var packs = Path.Combine(MirrorPath(), "objects", "pack");
+        for (var i = 0; i < 65; i++)
+        {
+            File.WriteAllText(Path.Combine(packs, $"filler-{i}.pack"), "");
+        }
+        var c2 = WriteAndCommit(_remoteDir, "file.txt", "v2");
+
+        GitMirror.Sync(_workspaceRoot, _remoteDir, null, 0, NullLogger.Instance, CancellationToken.None);
+        Assert.That(File.Exists(Path.Combine(packs, "filler-0.pack")), Is.True, "no room: fetched into as it is");
+        Assert.That(ResolveWithoutSync("master"), Is.EqualTo(c2));
+
+        GitMirror.Sync(_workspaceRoot, _remoteDir, null, 1_000_000_000, NullLogger.Instance, CancellationToken.None);
+        Assert.That(File.Exists(Path.Combine(packs, "filler-0.pack")), Is.False, "rebuilt");
+        Assert.That(ResolveWithoutSync("master"), Is.EqualTo(c2));
+    }
+
+    [Test]
+    public void Rebuild_WithoutRoomForBoth_LetsTheOldMirrorGoFirst()
+    {
+        WriteAndCommit(_remoteDir, "file.txt", "v1");
+        Sync();
+        Directory.Delete(_remoteDir, recursive: true);
+
+        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, 1_000_000_000, CancellationToken.None));
+        Assert.That(Directory.Exists(MirrorPath()), Is.True, "with room, a failure leaves it");
+
+        Assert.Catch<GitCommandException>(() => GitMirror.Rebuild(_workspaceRoot, _remoteDir, null, 0, CancellationToken.None));
+        Assert.That(Directory.Exists(MirrorPath()), Is.False);
+    }
+
+    private string ResolveWithoutSync(string gitRef)
+    {
+        using var mirror = new Repository(MirrorPath());
+        return GitMirror.Resolve(mirror, gitRef).Sha;
+    }
+
     private void Sync()
     {
-        GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance, CancellationToken.None);
+        GitMirror.Sync(_workspaceRoot, _remoteDir, null, null, NullLogger.Instance, CancellationToken.None);
     }
 
     private string MirrorPath()
@@ -484,7 +525,7 @@ public class GitMirrorTests
 
     private string ResolveSha(string gitRef)
     {
-        using var mirror = new Repository(GitMirror.Sync(_workspaceRoot, _remoteDir, null, NullLogger.Instance, CancellationToken.None));
+        using var mirror = new Repository(GitMirror.Sync(_workspaceRoot, _remoteDir, null, null, NullLogger.Instance, CancellationToken.None));
         return GitMirror.Resolve(mirror, gitRef).Sha;
     }
 

@@ -788,7 +788,7 @@ public class WorkerService : BackgroundService
                 // Only once there is room: a worker below its floor when the job arrived would otherwise stop it before making any, and what making room freed isn't the job's to have used.
                 diskWatch.Start();
 
-                runner = new JobRunner(_config, _workspaceManager, job, _sender, jobLogger, logCollector, metrics, setup, TakeWorkspaceAsync);
+                runner = new JobRunner(_config, _workspaceManager, job, _sender, jobLogger, logCollector, metrics, setup, diskWatch, TakeWorkspaceAsync);
                 var ran = await runner.ExecuteAsync(jobCts.Token);
 
                 // A pipeline that ran to the end reports what it actually did, even if the worker is on its way out by now. One the disk watch stopped failed, whatever a step made of being stopped.
