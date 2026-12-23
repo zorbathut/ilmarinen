@@ -120,7 +120,7 @@ public static class GitMirror
         {
             try
             {
-                DeleteDirectory(building);
+                DirectoryTree.Delete(building);
             }
             catch (Exception cleanup)
             {
@@ -135,7 +135,7 @@ public static class GitMirror
             var old = $"{path}.old-{Guid.NewGuid():N}";
             Directory.Move(path, old);
             Directory.Move(building, path);
-            DeleteDirectory(old);
+            DirectoryTree.Delete(old);
         }
         else
         {
@@ -328,7 +328,7 @@ public static class GitMirror
         var name = Path.GetFileName(path);
         foreach (var leftover in Directory.GetDirectories(directory, $"{name}.tmp-*").Concat(Directory.GetDirectories(directory, $"{name}.old-*")))
         {
-            DeleteDirectory(leftover);
+            DirectoryTree.Delete(leftover);
         }
     }
 
@@ -354,24 +354,5 @@ public static class GitMirror
         {
             File.Delete(leftover);
         }
-    }
-
-    private static void DeleteDirectory(string path)
-    {
-        if (!Directory.Exists(path))
-        {
-            return;
-        }
-
-        // Git marks object files read-only, which only stops a delete on Windows; elsewhere the chmod would need ownership of files a step may have chowned through the hardlinks
-        if (OperatingSystem.IsWindows())
-        {
-            foreach (var file in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-        }
-
-        Directory.Delete(path, recursive: true);
     }
 }

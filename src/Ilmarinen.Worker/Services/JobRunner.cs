@@ -8,7 +8,6 @@ using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Http;
@@ -118,7 +117,7 @@ public class JobRunner
             {
                 try
                 {
-                    DeleteDirectory(prepared.WorkDir);
+                    DirectoryTree.Delete(prepared.WorkDir);
                 }
                 catch (Exception ex)
                 {
@@ -131,7 +130,7 @@ public class JobRunner
             {
                 try
                 {
-                    DeleteDirectory(buildDir);
+                    DirectoryTree.Delete(buildDir);
                 }
                 catch (Exception ex)
                 {
@@ -286,7 +285,7 @@ public class JobRunner
     /// </summary>
     private string CloneFromMirror(string mirrorPath, string path, string commitSha)
     {
-        DeleteDirectory(path);
+        DirectoryTree.Delete(path);
         WorkspaceGitHelper.CloneWorkspace(mirrorPath, path, _job.RepoUrl, commitSha);
         return DescribeHead(path);
     }
@@ -304,15 +303,6 @@ public class JobRunner
         {
             UseCommitIdAsFallback = true,
         });
-    }
-
-    private void DeleteDirectory(string path)
-    {
-        if (Directory.Exists(path))
-        {
-            SetAttributesNormal(new DirectoryInfo(path));
-            Directory.Delete(path, recursive: true);
-        }
     }
 
     // Shared across jobs; the worker only ever talks to its one configured server. The generous timeout covers large artifact bodies.
@@ -366,19 +356,5 @@ public class JobRunner
                 }
             }
         };
-    }
-
-    // A symlink is deleted as itself, never followed: chmodding through one would reach files outside the tree being deleted.
-    private static void SetAttributesNormal(DirectoryInfo dir)
-    {
-        foreach (var subDir in dir.GetDirectories().Where(d => d.LinkTarget == null))
-        {
-            SetAttributesNormal(subDir);
-        }
-
-        foreach (var file in dir.GetFiles().Where(f => f.LinkTarget == null))
-        {
-            file.Attributes = FileAttributes.Normal;
-        }
     }
 }

@@ -243,7 +243,7 @@ public class WorkspaceManager
         // Once moved aside the workspace is gone, whatever becomes of its tree: no job can reach it by name, so the delete has succeeded. Space the tree still holds is the sweep's to recover.
         try
         {
-            DeleteTree(doomed);
+            DirectoryTree.Delete(doomed);
             _logger.LogInformation("Deleted workspace: {WorkspaceName}", name);
         }
         catch (Exception ex)
@@ -282,34 +282,13 @@ public class WorkspaceManager
 
             try
             {
-                DeleteTree(remains);
+                DirectoryTree.Delete(remains);
                 _logger.LogInformation("Cleared the remains of an unfinished workspace delete: {Remains}", remains);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Could not clear the remains of an unfinished workspace delete: {Remains}", remains);
             }
-        }
-    }
-
-    private static void DeleteTree(string path)
-    {
-        // Normalize file attributes before deletion (handles git read-only files)
-        SetAttributesNormal(new DirectoryInfo(path));
-        Directory.Delete(path, recursive: true);
-    }
-
-    // A symlink is deleted as itself, never followed: chmodding through one would reach files outside the tree being deleted.
-    private static void SetAttributesNormal(DirectoryInfo dir)
-    {
-        foreach (var subDir in dir.GetDirectories().Where(d => d.LinkTarget == null))
-        {
-            SetAttributesNormal(subDir);
-        }
-
-        foreach (var file in dir.GetFiles().Where(f => f.LinkTarget == null))
-        {
-            file.Attributes = FileAttributes.Normal;
         }
     }
 
