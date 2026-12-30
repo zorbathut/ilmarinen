@@ -15,7 +15,8 @@ public sealed record ChartMarker(double X, string Label);
 /// <summary>A stretch of the job where another job shared the host, so the host's figures include its work.</summary>
 public sealed record ChartBand(double X1, double X2);
 
-public sealed record Chart(string Title, string Unit, double YMax, IReadOnlyList<ChartLine> Lines, IReadOnlyList<ChartMarker> Markers, IReadOnlyList<ChartBand> SharedHost);
+/// <summary>One chart. <paramref name="Peak"/> is the highest value drawn, and <paramref name="Capacity"/> the most the machine has, where that is known.</summary>
+public sealed record Chart(string Title, string Unit, double Peak, double? Capacity, IReadOnlyList<ChartLine> Lines, IReadOnlyList<ChartMarker> Markers, IReadOnlyList<ChartBand> SharedHost);
 
 /// <summary>
 /// The job page's resource charts, drawn from a job's metrics records: CPU, memory, memory stalls and disk over the job's time, with each step's start marked. Everything here is layout; the page only renders it.
@@ -43,6 +44,7 @@ public static class MetricsCharts
         var end = samples[^1].Ts;
         var span = Math.Max((end - start).TotalSeconds, 1);
         var memTotal = records.OfType<HostRecord>().Select(h => h.MemTotalBytes).FirstOrDefault(m => m != null);
+        var cores = records.OfType<HostRecord>().Select(h => (double?)h.CpuCount).FirstOrDefault();
 
         double X(DateTimeOffset at)
         {
@@ -64,26 +66,28 @@ public static class MetricsCharts
             return sample.Containers.Where(c => c.Role != "worker");
         }
 
-        Chart Make(string title, string unit, double scale, params (string Name, string Css, Func<SampleRecord, double?> Value)[] series)
+        // The chart's top is what the machine has, so charts of different jobs compare. A peak above that is the top instead: containers on a remote Docker host can use more than the worker's machine has.
+        Chart Make(string title, string unit, double scale, double? capacity, params (string Name, string Css, Func<SampleRecord, double?> Value)[] series)
         {
             var points = series.Select(s => Downsample(samples.Select(sample => (X(sample.Ts), s.Value(sample) / scale)).ToList())).ToList();
-            var yMax = points.SelectMany(p => p).Select(p => p.Y).DefaultIfEmpty(0).Max();
-            var top = yMax > 0 ? yMax : 1;
+            var peak = points.SelectMany(p => p).Select(p => p.Y).DefaultIfEmpty(0).Max();
+            var highest = Math.Max(capacity ?? 0, peak);
+            var top = highest > 0 ? highest : 1;
             var lines = series.Zip(points, (s, p) => new ChartLine(s.Name, s.Css, Polyline(p, top))).ToList();
-            return new Chart(title, unit, yMax, lines, markers, bands);
+            return new Chart(title, unit, peak, capacity, lines, markers, bands);
         }
 
         return
         [
-            Make("CPU", "cores", 1,
+            Make("CPU", "cores", 1, cores,
                 ("Host", "metric-host", s => s.Host is { CpuUser: { } user, CpuSystem: { } system } ? user + system : null),
                 ("Job containers", "metric-job", s => JobContainers(s).Sum(c => c.CpuCores ?? 0))),
-            Make("Memory", "GiB", GiB,
+            Make("Memory", "GiB", GiB, memTotal / GiB,
                 ("Host used", "metric-host", s => memTotal is { } total && s.Host?.MemAvailableBytes is { } available ? total - available : null),
                 ("Job containers", "metric-job", s => JobContainers(s).Sum(c => c.MemBytes))),
-            Make("Memory stalls", "% of the time", 1,
+            Make("Memory stalls", "%", 1, 100,
                 ("Host", "metric-host", s => s.Host?.PsiMemFull)),
-            Make("Disk", "MiB/s", MiB,
+            Make("Disk", "MiB/s", MiB, null,
                 ("Read", "metric-read", s => s.Host?.DiskReadBytesPerSec),
                 ("Write", "metric-write", s => s.Host?.DiskWriteBytesPerSec)),
         ];

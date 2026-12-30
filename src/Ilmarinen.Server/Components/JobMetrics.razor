@@ -26,21 +26,21 @@
         @foreach (var chart in charts)
         {
             <div class="metrics-chart">
-                <div class="metrics-chart-title">@chart.Title <span>max @chart.YMax.ToString("0.##") @chart.Unit</span></div>
+                <div class="metrics-chart-title">@chart.Title <span>max @Number(chart.Peak)@(chart.Capacity is { } capacity ? $" of {Number(capacity)}" : "") @chart.Unit</span></div>
                 <div class="metrics-chart-markers">
                     @foreach (var marker in chart.Markers)
                     {
-                        <span style="left: @Coordinate(marker.X / MetricsCharts.Width * 100)%">@marker.Label</span>
+                        <span style="left: @Number(marker.X / MetricsCharts.Width * 100)%">@marker.Label</span>
                     }
                 </div>
-                <svg viewBox="0 0 @Coordinate(MetricsCharts.Width) @Coordinate(MetricsCharts.Height)" preserveAspectRatio="none" role="img" aria-label="@chart.Title over the job">
+                <svg viewBox="0 0 @Number(MetricsCharts.Width) @Number(MetricsCharts.Height)" preserveAspectRatio="none" role="img" aria-label="@chart.Title over the job">
                     @foreach (var band in chart.SharedHost)
                     {
-                        <rect class="metric-shared-band" x="@Coordinate(band.X1)" y="0" width="@Coordinate(band.X2 - band.X1)" height="@Coordinate(MetricsCharts.Height)" />
+                        <rect class="metric-shared-band" x="@Number(band.X1)" y="0" width="@Number(band.X2 - band.X1)" height="@Number(MetricsCharts.Height)" />
                     }
                     @foreach (var marker in chart.Markers)
                     {
-                        <line class="metric-marker" x1="@Coordinate(marker.X)" x2="@Coordinate(marker.X)" y1="0" y2="@Coordinate(MetricsCharts.Height)" />
+                        <line class="metric-marker" x1="@Number(marker.X)" x2="@Number(marker.X)" y1="0" y2="@Number(MetricsCharts.Height)" />
                     }
                     @foreach (var line in chart.Lines)
                     {
@@ -49,7 +49,7 @@
                 </svg>
             </div>
         }
-        <div class="metrics-note">Sampled: memory can miss short spikes. Image builds and pulls show in the host figures only. Memory stalls are when every task with work to do was waiting for memory.</div>
+        <div class="metrics-note">A chart's top is what the machine has, or the highest value where that isn't known or is higher. Sampled: memory can miss short spikes. Image builds and pulls show in the host figures only. Memory stalls are the share of the time when every task with work to do was waiting for memory.</div>
     </div>
 }
 
@@ -106,7 +106,7 @@
         return status is JobStatus.Success or JobStatus.Failed or JobStatus.Cancelled;
     }
 
-    private static string Coordinate(double value)
+    private static string Number(double value)
     {
         return value.ToString("0.##", CultureInfo.InvariantCulture);
     }

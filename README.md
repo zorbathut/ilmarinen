@@ -340,7 +340,7 @@ curl -s "$SERVER/api/jobs/queue/estimate" | jq -r '"\(.queuedJobs) queued · ~\(
 
 ### Resource Metrics
 
-While a job runs, its worker samples resource use every 2 seconds (`ILMARINEN_METRICS_INTERVAL_SECONDS` on the worker; `0` turns it off). The job page charts CPU, memory, memory stalls and disk over the job, with each step's start marked.
+While a job runs, its worker samples resource use every 2 seconds (`ILMARINEN_METRICS_INTERVAL_SECONDS` on the worker; `0` turns it off). The job page charts CPU, memory, memory stalls and disk over the job, with each step's start marked. CPU and memory are drawn to the scale of what the machine has, stalls to 100% of the time, and disk to its highest value.
 
 A machine short of memory can stall: it spends its time swapping, and every task waits. The page points out a job whose machine did so for at least 40% of some minute, with the minute and the step. It's the machine's figure, so whatever else was running there counts too. Such a job is slow, but usually still succeeds. `GET /api/jobs/{id}` gives a finished job's worst minute and its last as `memoryStalls` (`percent`, `end`, `step`, `sharedWithOtherJobs`), worked out from the stored metrics, so for older jobs too; it is null where the metrics don't say, which includes sampling every 30 seconds or more.
 
